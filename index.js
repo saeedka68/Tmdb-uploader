@@ -129,9 +129,8 @@ async function uploadFileWithProgress(ctx, filePath, fileName, progressMsgId) {
 // هندلر کلی پیام‌ها
 bot.on("message", async (ctx) => {
   try {
-    // اول بررسی کنیم پیام فایل است یا عکس یا ویدئو و ...
+    // بررسی پیام‌های فایل، عکس، ویدئو و غیره
     if (ctx.message.document || ctx.message.photo || ctx.message.video || ctx.message.audio || ctx.message.voice || ctx.message.video_note) {
-      // آپلود فایل به گوگل درایو
       let fileId, fileName;
 
       if (ctx.message.document) {
@@ -170,21 +169,18 @@ bot.on("message", async (ctx) => {
       await ctx.telegram.editMessageText(ctx.chat.id, progressMsg.message_id, null, `✅ آپلود کامل شد!\n🔗 لینک:\n${fileUrl}`);
 
       fs.unlinkSync(tempPath);
-      return; // پایان این هندلر برای فایل
+      return;
     }
 
-    // اگر پیام متنی بود و شامل لینک یوتیوب نیست، فرض کن اسم فیلمه
+    // اگر پیام متنی است و لینک یوتیوب نیست، فرض کن اسم فیلم است
     if (ctx.message.text) {
       const query = ctx.message.text.trim();
 
-      // بررسی اینکه لینک یوتیوب نیست (می‌تونی regex بزنی برای اطمینان)
       const youtubeRegex = /^(https?:\/\/)?(www\.)?(youtube\.com|youtu\.be)\//;
       if (youtubeRegex.test(query)) {
-        // اینجا میتونی کد دانلود تریلر از یوتیوب بذاری اگر میخوای
         return ctx.reply("❌ لطفا فقط نام فیلم ارسال کنید، لینک یوتیوب پشتیبانی نمی‌شود.");
       }
 
-      // جستجو تو TMDB
       await ctx.reply("🔍 در حال جستجو...");
 
       const movie = await searchMovie(query);
@@ -258,7 +254,7 @@ bot.action(/quality_(\d+)/, async (ctx) => {
   }
 });
 
-// حذف فایل‌های موقتی قدیمی (اختیاری)
+// حذف فایل‌های موقتی قدیمی
 setInterval(() => {
   if (fs.existsSync(tmpDir)) {
     fs.readdirSync(tmpDir).forEach((file) => {
@@ -271,7 +267,7 @@ setInterval(() => {
   }
 }, 60 * 60 * 1000);
 
-// حذف وب‌هوک اگر از polling استفاده می‌کنی
+// حذف وب‌هوک و راه‌اندازی بات
 (async () => {
   try {
     await bot.telegram.deleteWebhook();
@@ -282,7 +278,7 @@ setInterval(() => {
   }
 })();
 
-// سرور ساده برای keep-alive در رندر یا هر سرویس
+// سرور ساده برای keep-alive
 const port = process.env.PORT || 3000;
 http
   .createServer((req, res) => {
