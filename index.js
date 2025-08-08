@@ -1,12 +1,13 @@
 require("dotenv").config();
 const { Telegraf, Markup } = require("telegraf");
 const axios = require("axios");
-const translate = require("@iamtraction/google-translate");
+const gTranslate = require("@iamtraction/google-translate"); // اصلاح این بخش
 
 const bot = new Telegraf(process.env.BOT_TOKEN);
 const TMDB_KEY = process.env.TMDB_API_KEY;
 const TMDB_BASE = "https://api.themoviedb.org/3";
 
+// جستجوی فیلم
 async function searchMovie(query) {
   const res = await axios.get(`${TMDB_BASE}/search/movie`, {
     params: { api_key: TMDB_KEY, query, language: "en-US" },
@@ -14,6 +15,7 @@ async function searchMovie(query) {
   return res.data.results[0] || null;
 }
 
+// جزئیات فیلم
 async function getMovieDetails(id) {
   const res = await axios.get(`${TMDB_BASE}/movie/${id}`, {
     params: { api_key: TMDB_KEY, append_to_response: "videos", language: "en-US" },
@@ -21,12 +23,14 @@ async function getMovieDetails(id) {
   return res.data;
 }
 
+// پیدا کردن تریلر
 function findTrailer(details) {
   const videos = details.videos.results;
   const trailer = videos.find((v) => v.site === "YouTube" && v.type === "Trailer");
   return trailer ? `https://www.youtube.com/watch?v=${trailer.key}` : null;
 }
 
+// هندل پیام
 bot.on("text", async (ctx) => {
   try {
     const query = ctx.message.text.trim();
@@ -44,14 +48,14 @@ bot.on("text", async (ctx) => {
     let overviewFa = "خلاصه موجود نیست.";
     if (details.overview) {
       try {
-        const translated = await translate(details.overview, { to: "fa" });
+        const translated = await gTranslate(details.overview, { to: "fa" });
         overviewFa = translated.text;
       } catch {
         overviewFa = details.overview; // اگر ترجمه نشد انگلیسی رو نمایش بده
       }
     }
 
-    // ساخت کپشن با ترجمه
+    // کپشن
     const caption = `
 🎬 *${details.title}* (${details.release_date?.slice(0, 4) || "نامشخص"})
 ⭐ امتیاز: ${details.vote_average}/10
@@ -64,6 +68,7 @@ bot.on("text", async (ctx) => {
       { caption, parse_mode: "Markdown" }
     );
 
+    // دکمه‌های کیفیت تریلر
     if (trailerUrl) {
       await ctx.reply(
         "کیفیت مورد نظر برای تریلر رو انتخاب کن:",
@@ -74,7 +79,6 @@ bot.on("text", async (ctx) => {
           [Markup.button.callback("1080p", "quality_1080")],
         ])
       );
-      // ذخیره لینک تریلر برای کاربر، اگر لازم داری
       ctx.session = ctx.session || {};
       ctx.session.trailerUrl = trailerUrl;
     } else {
@@ -86,7 +90,12 @@ bot.on("text", async (ctx) => {
   }
 });
 
-// هندلر دکمه کیفیت تریلر (اگر میخوای اضافه کنی، مثل نمونه قبلی خودت)
+// جلوگیری از ارور Render (باز کردن پورت)
+bot.launch({
+  webhook: {
+    domain: process.env.WEBHOOK_URL || undefined,
+    port: process.env.PORT || 3000,
+  },
+});
 
-bot.launch();
 console.log("🤖 Bot started");
