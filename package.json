@@ -1,0 +1,15 @@
+{
+  "name": "telegram-google-drive-bot",
+  "version": "1.0.0",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "axios": "^1.4.0",
+    "googleapis": "^118.0.0",
+    "telegraf": "^4.12.3",
+    "yt-dlp-exec": "^1.0.0",
+    "dotenv": "^16.3.1"
+  }
+}
