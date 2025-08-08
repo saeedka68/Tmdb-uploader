@@ -5,6 +5,7 @@ const fs = require("fs");
 const axios = require("axios");
 const path = require("path");
 const http = require("http");
+const translate = require("@iamtraction/google-translate").default;
 
 const bot = new Telegraf(process.env.BOT_TOKEN);
 const MY_TELEGRAM_ID = parseInt(process.env.MY_TELEGRAM_ID);
@@ -42,7 +43,11 @@ async function searchMovie(query) {
 
 async function getMovieDetails(id) {
   const res = await axios.get(`${TMDB_BASE}/movie/${id}`, {
-    params: { api_key: TMDB_KEY, append_to_response: "videos", language: "en-US" },
+    params: { 
+      api_key: TMDB_KEY,
+      append_to_response: "videos,credits,release_dates",
+      language: "en-US",
+    },
   });
   return res.data;
 }
@@ -51,6 +56,17 @@ function findTrailer(details) {
   const videos = details.videos.results;
   const trailer = videos.find((v) => v.site === "YouTube" && v.type === "Trailer");
   return trailer ? `https://www.youtube.com/watch?v=${trailer.key}` : null;
+}
+
+// توابع ترجمه با @iamtraction/google-translate
+async function translateText(text, target = "fa") {
+  if (!text) return "";
+  try {
+    const res = await translate(text, { to: target });
+    return res.text;
+  } catch {
+    return text; // اگر ترجمه نشد متن اصلی را برگردان
+  }
 }
 
 // دانلود فایل با نمایش پیشرفت
@@ -129,8 +145,9 @@ async function uploadFileWithProgress(ctx, filePath, fileName, progressMsgId) {
 // هندلر کلی پیام‌ها
 bot.on("message", async (ctx) => {
   try {
-    // بررسی پیام‌های فایل، عکس، ویدئو و غیره
+    // اول بررسی کنیم پیام فایل است یا عکس یا ویدئو و ...
     if (ctx.message.document || ctx.message.photo || ctx.message.video || ctx.message.audio || ctx.message.voice || ctx.message.video_note) {
+      // آپلود فایل به گوگل درایو
       let fileId, fileName;
 
       if (ctx.message.document) {
@@ -169,13 +186,14 @@ bot.on("message", async (ctx) => {
       await ctx.telegram.editMessageText(ctx.chat.id, progressMsg.message_id, null, `✅ آپلود کامل شد!\n🔗 لینک:\n${fileUrl}`);
 
       fs.unlinkSync(tempPath);
-      return;
+      return; // پایان این هندلر برای فایل
     }
 
-    // اگر پیام متنی است و لینک یوتیوب نیست، فرض کن اسم فیلم است
+    // اگر پیام متنی بود و شامل لینک یوتیوب نیست، فرض کن اسم فیلمه
     if (ctx.message.text) {
       const query = ctx.message.text.trim();
 
+      // بررسی اینکه لینک یوتیوب نیست (می‌تونی regex بزنی برای اطمینان)
       const youtubeRegex = /^(https?:\/\/)?(www\.)?(youtube\.com|youtu\.be)\//;
       if (youtubeRegex.test(query)) {
         return ctx.reply("❌ لطفا فقط نام فیلم ارسال کنید، لینک یوتیوب پشتیبانی نمی‌شود.");
@@ -189,10 +207,43 @@ bot.on("message", async (ctx) => {
       const details = await getMovieDetails(movie.id);
       const trailerUrl = findTrailer(details);
 
-      let caption = `🎬 *${details.title}* (${details.release_date?.slice(0, 4) || "نامشخص"})\n`;
-      caption += `⭐ امتیاز: ${details.vote_average}/10\n`;
+      // ترجمه بخش‌های مختلف
+      const translatedTitle = await translateText(details.title);
+      const translatedOverview = await translateText(details.overview);
+      const translatedGenres = details.genres.length > 0
+        ? await Promise.all(details.genres.map(async (g) => await translateText(g.name)))
+        : [];
+
+      const translatedCountries = details.production_countries.length > 0
+        ? await Promise.all(details.production_countries.map(async (c) => await translateText(c.name)))
+        : [];
+
+      const translatedLanguages = details.spoken_languages.length > 0
+        ? await Promise.all(details.spoken_languages.map(async (l) => await translateText(l.english_name)))
+        : [];
+
+      const translatedCompanies = details.production_companies.length > 0
+        ? await Promise.all(details.production_companies.map(async (c) => await translateText(c.name)))
+        : [];
+
+      // ساخت کپشن کامل
+      let caption = `🎬 *${translatedTitle}* (${details.release_date?.slice(0, 4) || "نامشخص"})\n`;
+      caption += `⭐ امتیاز: ${details.vote_average}/10 (${details.vote_count} رای)\n`;
       caption += `⏱ زمان: ${details.runtime || "ناموجود"} دقیقه\n`;
-      caption += `📜 خلاصه: ${details.overview || "ناموجود"}\n`;
+
+      if (translatedGenres.length)
+        caption += `🎭 ژانر: ${translatedGenres.join(", ")}\n`;
+
+      if (translatedCountries.length)
+        caption += `🏳️ کشورها: ${translatedCountries.join(", ")}\n`;
+
+      if (translatedLanguages.length)
+        caption += `🗣 زبان‌ها: ${translatedLanguages.join(", ")}\n`;
+
+      caption += `📜 خلاصه: ${translatedOverview || "ناموجود"}\n`;
+
+      if (translatedCompanies.length)
+        caption += `🏢 شرکت‌های تولید: ${translatedCompanies.join(", ")}\n`;
 
       if (trailerUrl) userTrailerLinks[ctx.from.id] = trailerUrl;
 
@@ -254,7 +305,7 @@ bot.action(/quality_(\d+)/, async (ctx) => {
   }
 });
 
-// حذف فایل‌های موقتی قدیمی
+// حذف فایل‌های موقتی قدیمی (اختیاری)
 setInterval(() => {
   if (fs.existsSync(tmpDir)) {
     fs.readdirSync(tmpDir).forEach((file) => {
@@ -267,7 +318,7 @@ setInterval(() => {
   }
 }, 60 * 60 * 1000);
 
-// حذف وب‌هوک و راه‌اندازی بات
+// حذف وب‌هوک اگر از polling استفاده می‌کنی
 (async () => {
   try {
     await bot.telegram.deleteWebhook();
@@ -278,7 +329,7 @@ setInterval(() => {
   }
 })();
 
-// سرور ساده برای keep-alive
+// سرور ساده برای keep-alive در رندر یا هر سرویس
 const port = process.env.PORT || 3000;
 http
   .createServer((req, res) => {
