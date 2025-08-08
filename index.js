@@ -1,304 +1,212 @@
-require("dotenv").config();
-const { Telegraf, Markup } = require("telegraf");
-const { google } = require("googleapis");
-const fs = require("fs");
-const axios = require("axios");
-const path = require("path");
-const http = require("http");
-const translate = require("@iamtraction/google-translate").default;
-const youtubedl = require("yt-dlp-exec");
+require('dotenv').config();
+const { Telegraf } = require('telegraf');
+const { CronJob } = require('cron');
+const { default: translate } = require('@iamtraction/google-translate'); // <-- اینجا تغییر داده شد
+const jalaali = require('jalaali-js');
+const http = require('http');
+const axios = require('axios');
 
 const bot = new Telegraf(process.env.BOT_TOKEN);
-const MY_TELEGRAM_ID = parseInt(process.env.MY_TELEGRAM_ID);
+const CHAT_ID = process.env.CHATID;
+const PORT = process.env.PORT || 3000;
 
-const credentials = JSON.parse(process.env.GOOGLE_CREDENTIALS);
-const token = JSON.parse(process.env.GOOGLE_TOKEN);
-const auth = new google.auth.OAuth2(
-  credentials.installed.client_id,
-  credentials.installed.client_secret,
-  credentials.installed.redirect_uris[0]
-);
-auth.setCredentials(token);
-const drive = google.drive({ version: "v3", auth });
+let job = null;
 
-const TMDB_KEY = process.env.TMDB_API_KEY;
-const TMDB_BASE = "https://api.themoviedb.org/3";
-
-const userTrailerLinks = {}; // ذخیره لینک تریلر برای هر کاربر
-const tmpDir = path.join(__dirname, "tmp");
-if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir);
-
-// تابع ترجمه async
-async function translateText(text, target = "fa") {
-  if (!text) return "";
+// جمله انگیزشی
+async function getMotivationalQuote() {
   try {
-    const res = await translate(text, { to: target });
-    return res.text;
-  } catch (e) {
-    console.error("Translation error:", e);
-    return text;
+    const res = await axios.get('https://zenquotes.io/api/random');
+    return res.data[0].q + ' — ' + res.data[0].a;
+  } catch {
+    return 'Believe in yourself!';
   }
 }
 
-// دسترسی فقط به کاربر خاص
-bot.use((ctx, next) => {
-  if (ctx.from.id !== MY_TELEGRAM_ID) {
-    return ctx.reply("❌ دسترسی غیرمجاز");
-  }
-  return next();
-});
-
-// توابع TMDB
-async function searchMovie(query) {
-  const res = await axios.get(`${TMDB_BASE}/search/movie`, {
-    params: { api_key: TMDB_KEY, query, language: "en-US" },
-  });
-  return res.data.results[0] || null;
-}
-
-async function getMovieDetails(id) {
-  const res = await axios.get(`${TMDB_BASE}/movie/${id}`, {
-    params: { api_key: TMDB_KEY, append_to_response: "videos", language: "en-US" },
-  });
-  return res.data;
-}
-
-function findTrailer(details) {
-  const videos = details.videos.results;
-  const trailer = videos.find((v) => v.site === "YouTube" && v.type === "Trailer");
-  return trailer ? `https://www.youtube.com/watch?v=${trailer.key}` : null;
-}
-
-// دانلود فایل با نمایش پیشرفت
-async function downloadFileWithProgress(ctx, fileUrl, destPath, progressMsgId) {
-  return new Promise((resolve, reject) => {
-    axios({
-      url: fileUrl,
-      method: "GET",
-      responseType: "stream",
-    })
-      .then((response) => {
-        const totalLength = response.headers["content-length"];
-        let downloadedLength = 0;
-        let lastPercent = 0;
-
-        const writer = fs.createWriteStream(destPath);
-
-        response.data.on("data", (chunk) => {
-          downloadedLength += chunk.length;
-          const percent = Math.floor((downloadedLength / totalLength) * 100);
-          if (percent !== lastPercent && percent % 10 === 0) {
-            lastPercent = percent;
-            ctx.telegram.editMessageText(ctx.chat.id, progressMsgId, null, `⬇️ دانلود فایل: ${percent}%`);
-          }
-        });
-
-        response.data.pipe(writer);
-
-        writer.on("finish", () => resolve());
-        writer.on("error", (err) => reject(err));
-      })
-      .catch(reject);
-  });
-}
-
-// آپلود فایل با نمایش پیشرفت
-async function uploadFileWithProgress(ctx, filePath, fileName, progressMsgId) {
-  return new Promise(async (resolve, reject) => {
-    const fileSize = fs.statSync(filePath).size;
-    let uploadedBytes = 0;
-    let lastPercent = 0;
-
-    const media = {
-      body: fs.createReadStream(filePath).on("data", (chunk) => {
-        uploadedBytes += chunk.length;
-        const percent = Math.floor((uploadedBytes / fileSize) * 100);
-        if (percent !== lastPercent && percent % 10 === 0) {
-          lastPercent = percent;
-          ctx.telegram.editMessageText(ctx.chat.id, progressMsgId, null, `☁️ آپلود فایل: ${percent}%`);
-        }
-      }),
-    };
-
-    try {
-      const res = await drive.files.create({
-        requestBody: { name: fileName },
-        media,
-        fields: "id",
-      });
-
-      await drive.permissions.create({
-        fileId: res.data.id,
-        requestBody: {
-          role: "reader",
-          type: "anyone",
-        },
-      });
-
-      resolve(res.data.id);
-    } catch (err) {
-      reject(err);
-    }
-  });
-}
-
-// هندلر کلی پیام‌ها
-bot.on("message", async (ctx) => {
+// وضعیت آب‌وهوا فعلی
+async function getWeather() {
   try {
-    // بررسی فایل‌ها
-    if (ctx.message.document || ctx.message.photo || ctx.message.video || ctx.message.audio || ctx.message.voice || ctx.message.video_note) {
-      let fileId, fileName;
-
-      if (ctx.message.document) {
-        fileId = ctx.message.document.file_id;
-        fileName = ctx.message.document.file_name;
-      } else if (ctx.message.photo) {
-        const photo = ctx.message.photo.at(-1);
-        fileId = photo.file_id;
-        fileName = `photo_${photo.file_unique_id}.jpg`;
-      } else if (ctx.message.video) {
-        fileId = ctx.message.video.file_id;
-        fileName = ctx.message.video.file_name || `video_${ctx.message.video.file_unique_id}.mp4`;
-      } else if (ctx.message.audio) {
-        fileId = ctx.message.audio.file_id;
-        fileName = ctx.message.audio.file_name || `audio_${ctx.message.audio.file_unique_id}.mp3`;
-      } else if (ctx.message.voice) {
-        fileId = ctx.message.voice.file_id;
-        fileName = `voice_${ctx.message.voice.file_unique_id}.ogg`;
-      } else if (ctx.message.video_note) {
-        fileId = ctx.message.video_note.file_id;
-        fileName = `video_note_${ctx.message.video_note.file_unique_id}.mp4`;
-      }
-
-      const progressMsg = await ctx.reply("⬇️ در حال دانلود فایل...");
-
-      const fileLink = await ctx.telegram.getFileLink(fileId);
-      const tempPath = path.join(__dirname, fileName);
-
-      await downloadFileWithProgress(ctx, fileLink.href, tempPath, progressMsg.message_id);
-
-      await ctx.telegram.editMessageText(ctx.chat.id, progressMsg.message_id, null, "☁️ در حال آپلود به گوگل درایو...");
-
-      const uploadedFileId = await uploadFileWithProgress(ctx, tempPath, fileName, progressMsg.message_id);
-
-      const fileUrl = `https://drive.google.com/file/d/${uploadedFileId}/view`;
-      await ctx.telegram.editMessageText(ctx.chat.id, progressMsg.message_id, null, `✅ آپلود کامل شد!\n🔗 لینک:\n${fileUrl}`);
-
-      fs.unlinkSync(tempPath);
-      return;
-    }
-
-    // پیام متنی (اسم فیلم)
-    if (ctx.message.text) {
-      const query = ctx.message.text.trim();
-
-      const youtubeRegex = /^(https?:\/\/)?(www\.)?(youtube\.com|youtu\.be)\//;
-      if (youtubeRegex.test(query)) {
-        return ctx.reply("❌ لطفا فقط نام فیلم ارسال کنید، لینک یوتیوب پشتیبانی نمی‌شود.");
-      }
-
-      await ctx.reply("🔍 در حال جستجو...");
-
-      const movie = await searchMovie(query);
-      if (!movie) return ctx.reply("❌ فیلمی پیدا نشد.");
-
-      const details = await getMovieDetails(movie.id);
-      const trailerUrl = findTrailer(details);
-
-      const titleFa = await translateText(details.title);
-      const overviewFa = await translateText(details.overview);
-
-      let caption = `🎬 *${titleFa}* (${details.release_date?.slice(0, 4) || "نامشخص"})\n`;
-      caption += `⭐ امتیاز: ${details.vote_average}/10\n`;
-      caption += `⏱ زمان: ${details.runtime || "ناموجود"} دقیقه\n`;
-      caption += `📜 خلاصه: ${overviewFa || "ناموجود"}\n`;
-
-      if (trailerUrl) userTrailerLinks[ctx.from.id] = trailerUrl;
-
-      await ctx.replyWithPhoto(
-        `https://image.tmdb.org/t/p/w500${details.poster_path}`,
-        { caption, parse_mode: "Markdown" }
-      );
-
-      if (!trailerUrl) {
-        return ctx.reply("🚫 تریلر موجود نیست.");
-      }
-
-      return ctx.reply(
-        "کیفیت مورد نظر برای تریلر رو انتخاب کن:",
-        Markup.inlineKeyboard([
-          [Markup.button.callback("360p", "quality_360")],
-          [Markup.button.callback("480p", "quality_480")],
-          [Markup.button.callback("720p", "quality_720")],
-          [Markup.button.callback("1080p", "quality_1080")],
-        ])
-      );
-    }
-  } catch (err) {
-    console.error(err);
-    ctx.reply("❌ خطا در پردازش درخواست");
-  }
-});
-
-// دانلود و ارسال تریلر با yt-dlp-exec
-bot.action(/quality_(\d+)/, async (ctx) => {
-  const quality = ctx.match[1];
-  const trailerUrl = userTrailerLinks[ctx.from.id];
-
-  if (!trailerUrl) {
-    return ctx.reply("🚫 ابتدا نام فیلم را ارسال کنید.");
-  }
-
-  await ctx.reply(`⬇️ در حال دانلود تریلر با کیفیت ${quality}p ...`);
-
-  const tmpFile = path.join(tmpDir, `trailer_${ctx.from.id}.mp4`);
-
-  try {
-    await youtubedl(trailerUrl, {
-      output: tmpFile,
-      format: `bestvideo[height<=${quality}]+bestaudio/best[height<=${quality}]`,
-      quiet: true,
+    const res = await axios.get('https://api.openweathermap.org/data/2.5/weather', {
+      params: {
+        q: 'Shahr-e Kord,IR',
+        units: 'metric',
+        lang: 'fa',
+        appid: '712c5aec2ec9840bf8ac4314f67e9b1e',
+      },
     });
 
-    await ctx.replyWithVideo({ source: tmpFile }, { caption: `🎥 تریلر (${quality}p)` });
+    const data = res.data;
+    const temp = data.main.temp;
+    const desc = data.weather[0].description;
+    const city = data.name;
+
+    return `🌤 وضعیت فعلی در ${city}:\nدمـا: ${temp}°C\nوضـعیت: ${desc}`;
   } catch (err) {
-    console.error(err);
-    await ctx.reply("❌ دانلود تریلر با مشکل مواجه شد.");
-  } finally {
-    if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+    console.error('❌ خطا در دریافت وضعیت هوا:', err.response?.data || err.message);
+    return '❌ خطا در دریافت وضعیت هوا';
+  }
+}
+
+// پیش‌بینی ۳ روز آینده
+async function getForecastWeather() {
+  try {
+    const res = await axios.get('https://api.openweathermap.org/data/2.5/forecast', {
+      params: {
+        q: 'Shahr-e Kord,IR',
+        units: 'metric',
+        lang: 'fa',
+        cnt: 24,
+        appid: '712c5aec2ec9840bf8ac4314f67e9b1e',
+      },
+    });
+
+    const forecastData = res.data.list;
+    const daily = {};
+
+    for (const entry of forecastData) {
+      const date = entry.dt_txt.split(' ')[0];
+      if (!daily[date]) {
+        daily[date] = { temps: [], descs: [] };
+      }
+      daily[date].temps.push(entry.main.temp);
+      daily[date].descs.push(entry.weather[0].description);
+    }
+
+    const forecastList = Object.entries(daily).slice(0, 3).map(([date, data]) => {
+      const avgTemp = (data.temps.reduce((a, b) => a + b, 0) / data.temps.length).toFixed(1);
+      const mainDesc = mostFrequent(data.descs);
+      const [y, m, d] = date.split('-').map(Number);
+      const j = jalaali.toJalaali(y, m, d);
+      const weekdays = ['یکشنبه','دوشنبه','سه‌شنبه','چهارشنبه','پنج‌شنبه','جمعه','شنبه'];
+      const dayName = weekdays[new Date(date).getDay()];
+      return `🔸 ${dayName}، ${j.jd} ${['','فروردین','اردیبهشت','خرداد','تیر','مرداد','شهریور','مهر','آبان','آذر','دی','بهمن','اسفند'][j.jm]}: ${avgTemp}°C، ${mainDesc}`;
+    });
+
+    return `📅 پیش‌بینی ۳ روز آینده:\n${forecastList.join('\n\n')}`;
+  } catch (err) {
+    console.error('❌ خطا در دریافت پیش‌بینی هوا:', err.response?.data || err.message);
+    return '❌ خطا در دریافت پیش‌بینی هوا';
+  }
+}
+
+function mostFrequent(arr) {
+  return arr.sort((a,b) =>
+    arr.filter(v => v===a).length - arr.filter(v => v===b).length
+  ).pop();
+}
+
+// ارسال پیام روزانه
+async function sendDailyMessage() {
+  const now = new Date();
+  const { jy, jm, jd } = jalaali.toJalaali(now);
+  const weekdays = ['یکشنبه','دوشنبه','سه‌شنبه','چهارشنبه','پنج‌شنبه','جمعه','شنبه'];
+  const persianMonths = ['','فروردین','اردیبهشت','خرداد','تیر','مرداد','شهریور','مهر','آبان','آذر','دی','بهمن','اسفند'];
+
+  const weekdayFa = weekdays[now.getDay()];
+  const monthFa = persianMonths[jm];
+  const todayJalali = `${weekdayFa}، ${jd} ${monthFa} ${jy}`;
+  const todayGregorian = now.toLocaleDateString('en-GB', {
+    weekday: 'long', year: 'numeric', month: 'long', day: 'numeric'
+  });
+
+  const greetingText = `🌅 با سلام، واحد شبکه، سَروَر تمام واحدا روز خوبی براتون آرزومنده، واحد شبکه، واحد برتر\n\n📅 امروز: ${todayJalali} (${todayGregorian})`;
+
+  const quoteEn = await getMotivationalQuote();
+  let quoteFa = '';
+  try {
+    const translated = await translate(quoteEn, { to: 'fa' });
+    quoteFa = translated.text;
+  } catch {
+    quoteFa = 'باور داشته باش که می‌تونی موفق بشی!';
+  }
+
+  const weather = await getWeather();
+  const forecast = await getForecastWeather();
+
+  const finalMessage = `${greetingText}\n\n💬 پیام عن‌گیزشی امروز 😘:\n${quoteEn}\n\n📌 ترجمه:\n${quoteFa}\n\n${weather}\n\n${forecast}`;
+
+  try {
+    await bot.telegram.sendMessage(CHAT_ID, finalMessage, { parse_mode: 'Markdown' });
+    console.log('✅ پیام صبحگاهی ارسال شد');
+  } catch (err) {
+    console.error('❌ خطا در ارسال پیام:', err);
+  }
+}
+
+// کرون‌جاب
+function createJob() {
+  return new CronJob('0 3 * * *', () => {
+    console.log('🔔 CronJob triggered at:', new Date().toLocaleString('fa-IR'));
+    sendDailyMessage();
+  }, null, false, 'Asia/Tehran');
+}
+
+// start/stop
+bot.command('start', async (ctx) => {
+  await ctx.reply('✅ پیام صبحگاهی فعال شد.');
+  if (!job) job = createJob();
+  if (!job.running) job.start();
+  sendDailyMessage();
+});
+
+bot.command('stop', async (ctx) => {
+  if (job && job.running) {
+    job.stop();
+    await ctx.reply('⛔️ پیام صبحگاهی متوقف شد.');
+  } else {
+    await ctx.reply('⏹ پیام صبحگاهی قبلاً متوقف شده.');
   }
 });
 
-// حذف فایل‌های موقتی قدیمی (ساعتی)
-setInterval(() => {
-  if (fs.existsSync(tmpDir)) {
-    fs.readdirSync(tmpDir).forEach((file) => {
-      const filePath = path.join(tmpDir, file);
-      const stats = fs.statSync(filePath);
-      if (Date.now() - stats.mtimeMs > 60 * 60 * 1000) {
-        fs.unlinkSync(filePath);
-      }
-    });
-  }
-}, 60 * 60 * 1000);
+// now
+bot.hears('now', async (ctx) => {
+  if (ctx.chat.type !== 'private') return;
 
-// حذف وب‌هوک و لانچ بات
-(async () => {
+  const quoteEn = await getMotivationalQuote();
+  let quoteFa = '';
   try {
-    await bot.telegram.deleteWebhook();
-    await bot.launch();
-    console.log("🤖 Bot launched with polling");
-  } catch (err) {
-    console.error("❌ Bot failed to launch:", err);
+    const translated = await translate(quoteEn, { to: 'fa' });
+    quoteFa = translated.text;
+  } catch {
+    quoteFa = 'باور داشته باش که می‌تونی موفق بشی!';
   }
-})();
+  const weather = await getWeather();
+  const forecast = await getForecastWeather();
 
-// سرور ساده برای keep-alive
-const port = process.env.PORT || 3000;
-http
-  .createServer((req, res) => {
-    res.writeHead(200, { "Content-Type": "text/plain" });
-    res.end("Bot is running\n");
-  })
-  .listen(port);
-console.log(`🌐 Keep-alive server is running on port ${port}`);
+  const now = new Date();
+  const { jy, jm, jd } = jalaali.toJalaali(now);
+  const weekdays = ['یکشنبه','دوشنبه','سه‌شنبه','چهارشنبه','پنج‌شنبه','جمعه','شنبه'];
+  const persianMonths = ['','فروردین','اردیبهشت','خرداد','تیر','مرداد','شهریور','مهر','آبان','آذر','دی','بهمن','اسفند'];
+
+  const todayJalali = `${weekdays[now.getDay()]}، ${jd} ${persianMonths[jm]} ${jy}`;
+  const todayGregorian = now.toLocaleDateString('en-GB', {
+    weekday: 'long', year: 'numeric', month: 'long', day: 'numeric'
+  });
+
+  const message = `📅 ${todayJalali} (${todayGregorian})\n\n💬 پیام عن‌گیزشی:\n${quoteEn}\n\n📌 ترجمه:\n${quoteFa}\n\n${weather}\n\n${forecast}`;
+
+  await ctx.reply(message, { parse_mode: 'Markdown' });
+});
+
+bot.hears(/^پیام روز$/, async (ctx) => {
+  await ctx.reply('همه واحدا بجز شبکه عنن 💩');
+});
+
+// Webhook سرور
+const secretPath = `/telegraf/${bot.token}`;
+const server = http.createServer((req, res) => {
+  if (req.url === '/') {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('Bot is running\n');
+  } else if (req.url === secretPath && req.method === 'POST') {
+    bot.webhookCallback(secretPath)(req, res);
+  } else {
+    res.writeHead(404);
+    res.end();
+  }
+});
+
+server.listen(PORT, async () => {
+  console.log(`🌐 Server is running on port ${PORT}`);
+  await bot.telegram.setWebhook(`${process.env.RENDER_EXTERNAL_URL}${secretPath}`);
+  console.log('🤖 Bot webhook set and ready.');
+});
