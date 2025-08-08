@@ -225,8 +225,8 @@ bot.on("message", async (ctx) => {
   }
 });
 
-// هندلر انتخاب کیفیت تریلر و دانلود با yt-dlp یا youtube-dl-exec (این قسمت رو متناسب با پروژه‌ات تنظیم کن)
-const youtubedl = require("youtube-dl-exec");
+// دانلود و ارسال تریلر با yt-dlp
+const youtubedl = require("yt-dlp-exec");
 const tmpDir = path.join(__dirname, "tmp");
 if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir);
 
