@@ -199,79 +199,67 @@ bot.on("message", async (ctx) => {
         }
       }
 
-      // ژانرها
-      const genresText = details.genres && details.genres.length > 0
-        ? details.genres.map(g => escapeHTML(g.name || "")).join(" | ")
-        : "نامشخص";
-
-      // فیلم‌های مشابه (3 تا)
-      const similarMovies = details.similar?.results?.slice(0, 3) || [];
-      let similarText = "";
-      if (similarMovies.length > 0) {
-        similarText = "\n\n🎬 فیلم‌های مشابه:\n";
-        similarText += similarMovies
-          .map(m => `• ${escapeHTML(m.title || "")} (${escapeHTML(m.release_date?.slice(0,4) || "نامشخص")})`)
-          .join("\n");
-      } else {
-        similarText = "\n\n🎬 فیلم مشابه یافت نشد.";
-      }
-
-      // نقدها (2 تا)
-      const reviews = details.reviews?.results?.slice(0, 2) || [];
-      let reviewsText = "\n\n📝 نقدها:\n";
-      if (reviews.length === 0) {
-        reviewsText += "نقدی موجود نیست.";
-      } else {
-        for (const review of reviews) {
-          try {
-            let content = truncateText(review.content || "", 300);
-            let translatedReview = "";
-            if (content) {
-              try {
-                const tr = await gTranslate(content, { to: "fa" });
-                translatedReview = truncateText(tr.text || content, 300);
-              } catch (translateErr) {
-                console.error("Review translation error:", translateErr);
-                translatedReview = content;
-              }
-            }
-            reviewsText += `\n<b>${escapeHTML(review.author || "ناشناس")}</b>\n${escapeHTML(content)}\n\n${escapeHTML(translatedReview)}\n`;
-          } catch (reviewErr) {
-            console.error("Review processing error:", reviewErr);
-          }
-        }
-      }
-
-      // ساخت کپشن
-      let caption = `
+      // ساخت کپشن اصلی (فقط اطلاعات پایه)
+      let mainCaption = `
 🎬 <b>${escapeHTML(details.title || "نامشخص")}</b> (${escapeHTML(details.release_date?.slice(0, 4) || "نامشخص")})
 ⭐ امتیاز: ${escapeHTML(details.vote_average?.toString() || "ناموجود")}/10
 ⏱ زمان: ${escapeHTML(details.runtime?.toString() || "ناموجود")} دقیقه
 🏷 ژانر: ${genresText}
-
-📜 خلاصه اصلی:
-${escapeHTML(truncateText(details.overview || "موجود نیست."))}
-
-📜 خلاصه ترجمه شده:
-${escapeHTML(truncateText(overviewFa))}
-${similarText}
-${reviewsText}
 `.trim();
 
-      // کوتاه کردن کپشن اگر خیلی طولانی شد (حدود 1000 کاراکتر)
-      if (caption.length > 1000) {
-        caption = caption.slice(0, 1000) + "\n\n(متن کوتاه شده)";
-      }
-
-      // ارسال عکس فیلم
+      // ارسال عکس با اطلاعات پایه
       const posterUrl = details.poster_path 
         ? `https://image.tmdb.org/t/p/w500${details.poster_path}`
         : null;
 
       if (posterUrl) {
-        await ctx.replyWithPhoto(posterUrl, { caption, parse_mode: "HTML" });
+        await ctx.replyWithPhoto(posterUrl, { caption: mainCaption, parse_mode: "HTML" });
       } else {
-        await ctx.reply(caption, { parse_mode: "HTML" });
+        await ctx.reply(mainCaption, { parse_mode: "HTML" });
+      }
+
+      // ارسال خلاصه اصلی
+      if (details.overview) {
+        const overviewMessage = `📜 <b>خلاصه اصلی:</b>\n${escapeHTML(details.overview)}`;
+        await ctx.reply(overviewMessage, { parse_mode: "HTML" });
+      }
+
+      // ارسال خلاصه ترجمه شده
+      if (overviewFa && overviewFa !== "خلاصه موجود نیست.") {
+        const translatedOverviewMessage = `📜 <b>خلاصه ترجمه شده:</b>\n${escapeHTML(overviewFa)}`;
+        await ctx.reply(translatedOverviewMessage, { parse_mode: "HTML" });
+      }
+
+      // ارسال فیلم‌های مشابه
+      if (similarMovies.length > 0) {
+        const similarMessage = `🎬 <b>فیلم‌های مشابه:</b>\n${similarMovies
+          .map(m => `• ${escapeHTML(m.title || "")} (${escapeHTML(m.release_date?.slice(0,4) || "نامشخص")})`)
+          .join("\n")}`;
+        await ctx.reply(similarMessage, { parse_mode: "HTML" });
+      }
+
+      // ارسال نقدها
+      if (reviews.length > 0) {
+        const review = reviews[0];
+        try {
+          let content = review.content || "";
+          let translatedReview = "";
+          if (content) {
+            try {
+              const tr = await gTranslate(content, { to: "fa" });
+              translatedReview = tr.text || content;
+            } catch (translateErr) {
+              console.error("Review translation error:", translateErr);
+              translatedReview = content;
+            }
+          }
+          
+          const reviewMessage = `📝 <b>نقد از ${escapeHTML(review.author || "ناشناس")}:</b>\n\n<b>متن اصلی:</b>\n${escapeHTML(truncateText(content, 800))}\n\n<b>ترجمه:</b>\n${escapeHTML(truncateText(translatedReview, 800))}`;
+          await ctx.reply(reviewMessage, { parse_mode: "HTML" });
+        } catch (reviewErr) {
+          console.error("Review processing error:", reviewErr);
+          await ctx.reply("📝 <b>نقد:</b>\nخطا در نمایش نقد.", { parse_mode: "HTML" });
+        }
       }
 
       // تریلر
