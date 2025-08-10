@@ -22,30 +22,6 @@ const auth = new google.auth.OAuth2(
 auth.setCredentials(token);
 const drive = google.drive({ version: "v3", auth });
 
-// تابع escape برای پاکسازی متن Markdown
-function escapeMarkdown(text) {
-  if (!text) return "";
-  return text
-    .replace(/_/g, "\\_")
-    .replace(/\*/g, "\\*")
-    .replace(/\[/g, "\\[")
-    .replace(/\]/g, "\\]")
-    .replace(/\(/g, "\\(")
-    .replace(/\)/g, "\\)")
-    .replace(/~/g, "\\~")
-    .replace(/`/g, "\\`")
-    .replace(/>/g, "\\>")
-    .replace(/#/g, "\\#")
-    .replace(/\+/g, "\\+")
-    .replace(/-/g, "\\-")
-    .replace(/=/g, "\\=")
-    .replace(/\|/g, "\\|")
-    .replace(/\{/g, "\\{")
-    .replace(/\}/g, "\\}")
-    .replace(/\./g, "\\.")
-    .replace(/!/g, "\\!");
-}
-
 // Access control middleware
 bot.use((ctx, next) => {
   if (ctx.from.id !== MY_TELEGRAM_ID) {
@@ -53,6 +29,17 @@ bot.use((ctx, next) => {
   }
   return next();
 });
+
+// Utility function to escape HTML entities for Telegram
+function escapeHtml(text) {
+  if (!text) return "";
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
 
 // TMDB Movie Functions
 async function searchMovie(query) {
@@ -77,6 +64,38 @@ function findTrailer(details) {
   const videos = details.videos.results;
   const trailer = videos.find((v) => v.site === "YouTube" && v.type === "Trailer");
   return trailer ? `https://www.youtube.com/watch?v=${trailer.key}` : null;
+}
+
+// Compose reviews text (show max 3 reviews)
+async function getReviewsText(reviews) {
+  if (!reviews || !reviews.results || reviews.results.length === 0) {
+    return "نقدی یافت نشد.";
+  }
+
+  let text = "";
+  const sliceReviews = reviews.results.slice(0, 3);
+  for (const review of sliceReviews) {
+    let content = review.content.length > 300 ? review.content.slice(0, 300) + "..." : review.content;
+
+    // Try translating review content
+    let translated = "";
+    try {
+      const tr = await gTranslate(content, { to: "fa" });
+      translated = tr.text;
+    } catch {
+      translated = "";
+    }
+
+    text += `<b>نقد از ${escapeHtml(review.author)}:</b>\n`;
+    text += `${escapeHtml(content)}\n`;
+    if (translated) {
+      text += `<i>ترجمه:</i> ${escapeHtml(translated)}\n\n`;
+    } else {
+      text += "\n";
+    }
+  }
+
+  return text;
 }
 
 // File download with progress
@@ -178,7 +197,6 @@ bot.on("message", async (ctx) => {
       const details = await getMovieDetails(movie.id);
       const trailerUrl = findTrailer(details);
 
-      // ترجمه خلاصه
       let overviewFa = "خلاصه موجود نیست.";
       if (details.overview) {
         try {
@@ -189,63 +207,51 @@ bot.on("message", async (ctx) => {
         }
       }
 
-      // ساخت متن ژانرها
+      // ژانرها
       const genresText = details.genres && details.genres.length > 0
         ? details.genres.map((g) => g.name).join(" | ")
         : "نامشخص";
 
-      // ساخت لیست فیلم‌های مشابه (تا 3 تا)
+      // فیلم‌های مشابه (حداکثر 3 تا)
       const similarMovies = details.similar && details.similar.results
         ? details.similar.results.slice(0, 3)
         : [];
 
-      // ساخت متن فیلم‌های مشابه
       let similarText = "";
       if (similarMovies.length > 0) {
-        similarText = "\n\n🎬 فیلم‌های مشابه:\n";
+        similarText = "";
         similarMovies.forEach((m) => {
-          similarText += `- ${escapeMarkdown(m.title)} (${m.release_date?.slice(0,4) || "نامشخص"})\n`;
+          similarText += `- ${m.title} (${m.release_date?.slice(0, 4) || "نامشخص"})\n`;
         });
       } else {
-        similarText = "\n\n🎬 فیلم مشابه یافت نشد.";
+        similarText = "فیلم مشابه یافت نشد.";
       }
 
-      // نقدها (2 نقد اول) + ترجمه
-      let reviewsText = "";
-      if (details.reviews && details.reviews.results.length > 0) {
-        const reviewsToShow = details.reviews.results.slice(0, 2);
-        for (const review of reviewsToShow) {
-          let translatedContent = "";
-          try {
-            translatedContent = (await gTranslate(review.content, { to: "fa" })).text;
-          } catch {
-            translatedContent = review.content;
-          }
-          reviewsText += `\n\n📝 نقد کوتاه از *${escapeMarkdown(review.author)}*:\n${escapeMarkdown(review.content.slice(0, 300))}...\n\n📝 نقد ترجمه شده:\n${escapeMarkdown(translatedContent.slice(0, 300))}...`;
-        }
-      } else {
-        reviewsText = "\n\n📝 نقدی موجود نیست.";
-      }
+      // نقدهای کوتاه
+      const reviewsText = await getReviewsText(details.reviews);
 
-      // فرار دادن متن‌ها برای markdown
       const caption = `
-🎬 *${escapeMarkdown(details.title)}* (${details.release_date?.slice(0, 4) || "نامشخص"})
+<b>🎬 ${escapeHtml(details.title)}</b> (${escapeHtml(details.release_date?.slice(0, 4) || "نامشخص")})
 ⭐ امتیاز: ${details.vote_average}/10
-⏱ زمان: ${details.runtime || "ناموجود"} دقیقه
-🏷 ژانر: ${escapeMarkdown(genresText)}
+⏱ زمان: ${details.runtime || "نامشخص"} دقیقه
+🏷 ژانر: ${escapeHtml(genresText)}
 
-📜 خلاصه اصلی:
-${escapeMarkdown(details.overview)}
+<b>📜 خلاصه اصلی:</b>
+${escapeHtml(details.overview)}
 
-📜 خلاصه ترجمه شده:
-${escapeMarkdown(overviewFa)}
-${similarText}
-${reviewsText}
-      `;
+<b>📜 خلاصه ترجمه شده:</b>
+${escapeHtml(overviewFa)}
+
+<b>🎬 فیلم‌های مشابه:</b>
+${escapeHtml(similarText)}
+
+<b>📝 نقدهای کوتاه:</b>
+${escapeHtml(reviewsText)}
+`;
 
       await ctx.replyWithPhoto(
         `https://image.tmdb.org/t/p/w500${details.poster_path}`,
-        { caption, parse_mode: "MarkdownV2" }
+        { caption, parse_mode: "HTML" }
       );
 
       if (trailerUrl) {
