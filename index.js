@@ -40,7 +40,7 @@ async function searchMovie(query) {
 
 async function getMovieDetails(id) {
   const res = await axios.get(`${TMDB_BASE}/movie/${id}`, {
-    params: { api_key: TMDB_KEY, append_to_response: "videos", language: "en-US" },
+    params: { api_key: TMDB_KEY, append_to_response: "videos,similar,reviews", language: "en-US" },
   });
   return res.data;
 }
@@ -150,6 +150,7 @@ bot.on("message", async (ctx) => {
       const details = await getMovieDetails(movie.id);
       const trailerUrl = findTrailer(details);
 
+      // ترجمه خلاصه
       let overviewFa = "خلاصه موجود نیست.";
       if (details.overview) {
         try {
@@ -160,11 +161,57 @@ bot.on("message", async (ctx) => {
         }
       }
 
+      // ترجمه نقدها (تا 2 نقد)
+      let reviewsText = "";
+      if (details.reviews && details.reviews.results.length > 0) {
+        const reviewsToShow = details.reviews.results.slice(0, 2);
+        for (const review of reviewsToShow) {
+          let translatedContent = "";
+          try {
+            translatedContent = (await gTranslate(review.content, { to: "fa" })).text;
+          } catch {
+            translatedContent = review.content;
+          }
+          reviewsText += `\n\n📝 نقد کوتاه از *${review.author}*:\n${review.content.slice(0, 300)}...\n\n📝 نقد ترجمه شده:\n${translatedContent.slice(0, 300)}...`;
+        }
+      } else {
+        reviewsText = "\n\n📝 نقدی موجود نیست.";
+      }
+
+      // ساخت متن ژانرها
+      const genresText = details.genres && details.genres.length > 0
+        ? details.genres.map((g) => g.name).join(" | ")
+        : "نامشخص";
+
+      // ساخت لیست فیلم‌های مشابه (تا 3 تا)
+      const similarMovies = details.similar && details.similar.results
+        ? details.similar.results.slice(0, 3)
+        : [];
+
+      // ساخت متن فیلم‌های مشابه
+      let similarText = "";
+      if (similarMovies.length > 0) {
+        similarText = "\n\n🎬 فیلم‌های مشابه:\n";
+        similarMovies.forEach((m) => {
+          similarText += `- ${m.title} (${m.release_date?.slice(0,4) || "نامشخص"})\n`;
+        });
+      } else {
+        similarText = "\n\n🎬 فیلم مشابه یافت نشد.";
+      }
+
       const caption = `
 🎬 *${details.title}* (${details.release_date?.slice(0, 4) || "نامشخص"})
 ⭐ امتیاز: ${details.vote_average}/10
 ⏱ زمان: ${details.runtime || "ناموجود"} دقیقه
-📜 خلاصه: ${overviewFa}
+🏷 ژانر: ${genresText}
+
+📜 خلاصه اصلی:
+${details.overview || "موجود نیست."}
+
+📜 خلاصه ترجمه شده:
+${overviewFa}
+${similarText}
+${reviewsText}
 `;
 
       await ctx.replyWithPhoto(
