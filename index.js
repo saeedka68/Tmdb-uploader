@@ -22,7 +22,7 @@ const auth = new google.auth.OAuth2(
 auth.setCredentials(token);
 const drive = google.drive({ version: "v3", auth });
 
-// تابع فرار دادن کاراکترهای مخصوص MarkdownV2
+// Escape function for Telegram MarkdownV2
 function escapeMarkdownV2(text) {
   if (!text) return "";
   return text.replace(/([_*\[\]()~`>#+\-=|{}.!\\])/g, "\\$1");
@@ -167,12 +167,12 @@ bot.on("message", async (ctx) => {
         }
       }
 
-      // ژانرها
+      // ساخت متن ژانرها
       const genresText = details.genres && details.genres.length > 0
         ? details.genres.map((g) => g.name).join(" | ")
         : "نامشخص";
 
-      // فیلم‌های مشابه (3 تا)
+      // فیلم‌های مشابه (تا 3 تا)
       const similarMovies = details.similar && details.similar.results
         ? details.similar.results.slice(0, 3)
         : [];
@@ -181,53 +181,54 @@ bot.on("message", async (ctx) => {
       if (similarMovies.length > 0) {
         similarText = "\n\n🎬 فیلم‌های مشابه:\n";
         similarMovies.forEach((m) => {
-          similarText += `- ${escapeMarkdownV2(m.title)} (${escapeMarkdownV2(m.release_date?.slice(0, 4) || "نامشخص")})\n`;
+          similarText += `- ${escapeMarkdownV2(m.title)} (${escapeMarkdownV2(m.release_date?.slice(0,4) || "نامشخص")})\n`;
         });
       } else {
         similarText = "\n\n🎬 فیلم مشابه یافت نشد.";
       }
 
-      // نقدهای کوتاه (3 تا)
+      // نقدها (تا 2 تا)
       const reviews = details.reviews && details.reviews.results
-        ? details.reviews.results.slice(0, 3)
+        ? details.reviews.results.slice(0, 2)
         : [];
 
-      let reviewsText = "\n\n📝 نقد کوتاه:\n";
+      let reviewsText = "\n\n📝 نقدها:\n";
       if (reviews.length === 0) {
         reviewsText += "نقدی موجود نیست.";
       } else {
         for (const review of reviews) {
-          // متن نقد اصلی و ترجمه‌شده (کوتاه شده)
-          const content = review.content.slice(0, 300);
-          let translatedContent = "";
+          const content = review.content.length > 400 ? review.content.slice(0, 400) + "..." : review.content;
+          let translatedReview = "";
           try {
-            const t = await gTranslate(content, { to: "fa" });
-            translatedContent = t.text.slice(0, 300);
+            const tr = await gTranslate(content, { to: "fa" });
+            translatedReview = tr.text.length > 400 ? tr.text.slice(0, 400) + "..." : tr.text;
           } catch {
-            translatedContent = content;
+            translatedReview = content;
           }
-          reviewsText += `- "${escapeMarkdownV2(content)}"\n  ترجمه: "${escapeMarkdownV2(translatedContent)}"\n\n`;
+          reviewsText += `\n*${escapeMarkdownV2(review.author)}*\n${escapeMarkdownV2(content)}\n\n${escapeMarkdownV2(translatedReview)}\n`;
         }
       }
 
-      // محدود کردن طول خلاصه‌ها
-      const mainOverview = escapeMarkdownV2((details.overview || "موجود نیست.").slice(0, 700));
-      const translatedOverview = escapeMarkdownV2((overviewFa || "").slice(0, 700));
-
-      const caption = `
+      // محدود کردن طول کپشن (تلگرام حدود 1024 کاراکتر کپشن عکس اجازه می‌دهد)
+      let caption = `
 🎬 *${escapeMarkdownV2(details.title)}* (${escapeMarkdownV2(details.release_date?.slice(0, 4) || "نامشخص")})
 ⭐ امتیاز: ${details.vote_average}/10
 ⏱ زمان: ${details.runtime || "ناموجود"} دقیقه
 🏷 ژانر: ${escapeMarkdownV2(genresText)}
 
 📜 خلاصه اصلی:
-${mainOverview}
+${escapeMarkdownV2((details.overview || "موجود نیست.").slice(0, 700))}
 
 📜 خلاصه ترجمه شده:
-${translatedOverview}
+${escapeMarkdownV2(overviewFa.slice(0, 700))}
 ${similarText}
 ${reviewsText}
 `;
+
+      // اگر کپشن طولانی شد، کوتاهش کن
+      if (caption.length > 1000) {
+        caption = caption.slice(0, 1000) + "\n\n(متن کوتاه شده)";
+      }
 
       await ctx.replyWithPhoto(
         `https://image.tmdb.org/t/p/w500${details.poster_path}`,
@@ -252,7 +253,7 @@ ${reviewsText}
       return;
     }
 
-    // File message → upload to Google Drive
+    // فایل‌ها → آپلود به گوگل درایو
     let fileId, fileName;
     if (ctx.message.document) {
       fileId = ctx.message.document.file_id;
