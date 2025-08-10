@@ -22,12 +22,6 @@ const auth = new google.auth.OAuth2(
 auth.setCredentials(token);
 const drive = google.drive({ version: "v3", auth });
 
-// Escape function for Telegram MarkdownV2
-function escapeMarkdownV2(text) {
-  if (!text) return "";
-  return text.replace(/([_*\[\]()~`>#+\-=|{}.!\\])/g, "\\$1");
-}
-
 // Access control middleware
 bot.use((ctx, next) => {
   if (ctx.from.id !== MY_TELEGRAM_ID) {
@@ -35,6 +29,12 @@ bot.use((ctx, next) => {
   }
   return next();
 });
+
+// Escape function for Telegram MarkdownV2
+function escapeMarkdownV2(text) {
+  if (!text) return "";
+  return text.replace(/([_*\[\]()~`>#+\-=|{}.!\\])/g, "\\$1");
+}
 
 // TMDB Movie Functions
 async function searchMovie(query) {
@@ -46,7 +46,11 @@ async function searchMovie(query) {
 
 async function getMovieDetails(id) {
   const res = await axios.get(`${TMDB_BASE}/movie/${id}`, {
-    params: { api_key: TMDB_KEY, append_to_response: "videos,similar,reviews", language: "en-US" },
+    params: {
+      api_key: TMDB_KEY,
+      append_to_response: "videos,similar,reviews",
+      language: "en-US",
+    },
   });
   return res.data;
 }
@@ -143,7 +147,6 @@ async function uploadFileWithProgress(ctx, filePath, fileName, progressMsgId) {
 // Message handler
 bot.on("message", async (ctx) => {
   try {
-    // Text message → search movie
     if (ctx.message.text) {
       const query = ctx.message.text.trim();
       if (!query) return ctx.reply("لطفا نام فیلم را ارسال کنید.");
@@ -156,7 +159,6 @@ bot.on("message", async (ctx) => {
       const details = await getMovieDetails(movie.id);
       const trailerUrl = findTrailer(details);
 
-      // ترجمه خلاصه
       let overviewFa = "خلاصه موجود نیست.";
       if (details.overview) {
         try {
@@ -167,12 +169,12 @@ bot.on("message", async (ctx) => {
         }
       }
 
-      // ساخت متن ژانرها
+      // ژانرها
       const genresText = details.genres && details.genres.length > 0
-        ? details.genres.map((g) => g.name).join(" | ")
+        ? details.genres.map((g) => escapeMarkdownV2(g.name)).join(" | ")
         : "نامشخص";
 
-      // فیلم‌های مشابه (تا 3 تا)
+      // فیلم‌های مشابه (3 تا)
       const similarMovies = details.similar && details.similar.results
         ? details.similar.results.slice(0, 3)
         : [];
@@ -187,7 +189,7 @@ bot.on("message", async (ctx) => {
         similarText = "\n\n🎬 فیلم مشابه یافت نشد.";
       }
 
-      // نقدها (تا 2 تا)
+      // نقدها (2 تا)
       const reviews = details.reviews && details.reviews.results
         ? details.reviews.results.slice(0, 2)
         : [];
@@ -209,12 +211,12 @@ bot.on("message", async (ctx) => {
         }
       }
 
-      // محدود کردن طول کپشن (تلگرام حدود 1024 کاراکتر کپشن عکس اجازه می‌دهد)
+      // ساخت کپشن با escape
       let caption = `
 🎬 *${escapeMarkdownV2(details.title)}* (${escapeMarkdownV2(details.release_date?.slice(0, 4) || "نامشخص")})
 ⭐ امتیاز: ${details.vote_average}/10
 ⏱ زمان: ${details.runtime || "ناموجود"} دقیقه
-🏷 ژانر: ${escapeMarkdownV2(genresText)}
+🏷 ژانر: ${genresText}
 
 📜 خلاصه اصلی:
 ${escapeMarkdownV2((details.overview || "موجود نیست.").slice(0, 700))}
@@ -225,7 +227,7 @@ ${similarText}
 ${reviewsText}
 `;
 
-      // اگر کپشن طولانی شد، کوتاهش کن
+      // کوتاه کردن کپشن اگر طول زیاد بود
       if (caption.length > 1000) {
         caption = caption.slice(0, 1000) + "\n\n(متن کوتاه شده)";
       }
