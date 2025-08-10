@@ -7,7 +7,6 @@ const path = require("path");
 const gTranslate = require("@iamtraction/google-translate");
 
 // Alternative translation services
-const axios = require("axios");
 
 // بهترین گزینه: Google Translate API با کلید رسمی
 async function translateWithGoogleAPI(text, targetLang = 'fa') {
