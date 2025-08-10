@@ -238,26 +238,29 @@ bot.on("message", async (ctx) => {
 
 // =================== Launch Mode ===================
 const isRender = !!process.env.RENDER_EXTERNAL_URL;
+const port = process.env.PORT || 3000;
 
 if (isRender) {
+  // Render: use webhook, Telegraf starts server internally
   bot.launch({
     webhook: {
       domain: process.env.RENDER_EXTERNAL_URL,
-      port: process.env.PORT || 3000,
+      port: port,
     },
   });
   console.log(`🤖 Bot started with webhook on ${process.env.RENDER_EXTERNAL_URL}`);
 } else {
+  // Local: polling + keep-alive server
   bot.launch();
   console.log("🤖 Bot launched with polling");
-}
 
-// Keep-alive server for Render
-const port = process.env.PORT || 3000;
-http.createServer((req, res) => {
-  res.writeHead(200, { "Content-Type": "text/plain" });
-  res.end("Bot is running\n");
-}).listen(port);
+  http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end("Bot is running\n");
+  }).listen(port);
+
+  console.log(`🌐 Keep-alive server is running on port ${port}`);
+}
 
 process.once("SIGINT", () => bot.stop("SIGINT"));
 process.once("SIGTERM", () => bot.stop("SIGTERM"));
