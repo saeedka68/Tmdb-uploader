@@ -22,6 +22,30 @@ const auth = new google.auth.OAuth2(
 auth.setCredentials(token);
 const drive = google.drive({ version: "v3", auth });
 
+// تابع escape برای پاکسازی متن Markdown
+function escapeMarkdown(text) {
+  if (!text) return "";
+  return text
+    .replace(/_/g, "\\_")
+    .replace(/\*/g, "\\*")
+    .replace(/\[/g, "\\[")
+    .replace(/\]/g, "\\]")
+    .replace(/\(/g, "\\(")
+    .replace(/\)/g, "\\)")
+    .replace(/~/g, "\\~")
+    .replace(/`/g, "\\`")
+    .replace(/>/g, "\\>")
+    .replace(/#/g, "\\#")
+    .replace(/\+/g, "\\+")
+    .replace(/-/g, "\\-")
+    .replace(/=/g, "\\=")
+    .replace(/\|/g, "\\|")
+    .replace(/\{/g, "\\{")
+    .replace(/\}/g, "\\}")
+    .replace(/\./g, "\\.")
+    .replace(/!/g, "\\!");
+}
+
 // Access control middleware
 bot.use((ctx, next) => {
   if (ctx.from.id !== MY_TELEGRAM_ID) {
@@ -40,7 +64,11 @@ async function searchMovie(query) {
 
 async function getMovieDetails(id) {
   const res = await axios.get(`${TMDB_BASE}/movie/${id}`, {
-    params: { api_key: TMDB_KEY, append_to_response: "videos,similar,reviews", language: "en-US" },
+    params: {
+      api_key: TMDB_KEY,
+      append_to_response: "videos,similar,reviews",
+      language: "en-US",
+    },
   });
   return res.data;
 }
@@ -161,23 +189,6 @@ bot.on("message", async (ctx) => {
         }
       }
 
-      // ترجمه نقدها (تا 2 نقد)
-      let reviewsText = "";
-      if (details.reviews && details.reviews.results.length > 0) {
-        const reviewsToShow = details.reviews.results.slice(0, 2);
-        for (const review of reviewsToShow) {
-          let translatedContent = "";
-          try {
-            translatedContent = (await gTranslate(review.content, { to: "fa" })).text;
-          } catch {
-            translatedContent = review.content;
-          }
-          reviewsText += `\n\n📝 نقد کوتاه از *${review.author}*:\n${review.content.slice(0, 300)}...\n\n📝 نقد ترجمه شده:\n${translatedContent.slice(0, 300)}...`;
-        }
-      } else {
-        reviewsText = "\n\n📝 نقدی موجود نیست.";
-      }
-
       // ساخت متن ژانرها
       const genresText = details.genres && details.genres.length > 0
         ? details.genres.map((g) => g.name).join(" | ")
@@ -193,30 +204,48 @@ bot.on("message", async (ctx) => {
       if (similarMovies.length > 0) {
         similarText = "\n\n🎬 فیلم‌های مشابه:\n";
         similarMovies.forEach((m) => {
-          similarText += `- ${m.title} (${m.release_date?.slice(0,4) || "نامشخص"})\n`;
+          similarText += `- ${escapeMarkdown(m.title)} (${m.release_date?.slice(0,4) || "نامشخص"})\n`;
         });
       } else {
         similarText = "\n\n🎬 فیلم مشابه یافت نشد.";
       }
 
+      // نقدها (2 نقد اول) + ترجمه
+      let reviewsText = "";
+      if (details.reviews && details.reviews.results.length > 0) {
+        const reviewsToShow = details.reviews.results.slice(0, 2);
+        for (const review of reviewsToShow) {
+          let translatedContent = "";
+          try {
+            translatedContent = (await gTranslate(review.content, { to: "fa" })).text;
+          } catch {
+            translatedContent = review.content;
+          }
+          reviewsText += `\n\n📝 نقد کوتاه از *${escapeMarkdown(review.author)}*:\n${escapeMarkdown(review.content.slice(0, 300))}...\n\n📝 نقد ترجمه شده:\n${escapeMarkdown(translatedContent.slice(0, 300))}...`;
+        }
+      } else {
+        reviewsText = "\n\n📝 نقدی موجود نیست.";
+      }
+
+      // فرار دادن متن‌ها برای markdown
       const caption = `
-🎬 *${details.title}* (${details.release_date?.slice(0, 4) || "نامشخص"})
+🎬 *${escapeMarkdown(details.title)}* (${details.release_date?.slice(0, 4) || "نامشخص"})
 ⭐ امتیاز: ${details.vote_average}/10
 ⏱ زمان: ${details.runtime || "ناموجود"} دقیقه
-🏷 ژانر: ${genresText}
+🏷 ژانر: ${escapeMarkdown(genresText)}
 
 📜 خلاصه اصلی:
-${details.overview || "موجود نیست."}
+${escapeMarkdown(details.overview)}
 
 📜 خلاصه ترجمه شده:
-${overviewFa}
+${escapeMarkdown(overviewFa)}
 ${similarText}
 ${reviewsText}
-`;
+      `;
 
       await ctx.replyWithPhoto(
         `https://image.tmdb.org/t/p/w500${details.poster_path}`,
-        { caption, parse_mode: "Markdown" }
+        { caption, parse_mode: "MarkdownV2" }
       );
 
       if (trailerUrl) {
