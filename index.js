@@ -187,27 +187,17 @@ bot.on("message", async (ctx) => {
 
       const trailerUrl = findTrailer(details);
 
-      // ترجمه خلاصه
-      let overviewFa = "خلاصه موجود نیست.";
-      if (details.overview) {
-        try {
-          const translated = await gTranslate(details.overview, { to: "fa" });
-          overviewFa = translated.text || details.overview;
-        } catch (err) {
-          console.error("Translation error:", err);
-          overviewFa = details.overview;
-        }
-      }
+      // ژانرها
+      const genresText = details.genres && details.genres.length > 0
+        ? details.genres.map(g => escapeHTML(g.name || "")).join(" | ")
+        : "نامشخص";
 
-      // ساخت کپشن اصلی (فقط اطلاعات پایه)
-      let mainCaption = `
-🎬 <b>${escapeHTML(details.title || "نامشخص")}</b> (${escapeHTML(details.release_date?.slice(0, 4) || "نامشخص")})
+      // 1️⃣ پیام اول: عکس + اطلاعات پایه
+      const mainCaption = `🎬 <b>${escapeHTML(details.title || "نامشخص")}</b> (${escapeHTML(details.release_date?.slice(0, 4) || "نامشخص")})
 ⭐ امتیاز: ${escapeHTML(details.vote_average?.toString() || "ناموجود")}/10
 ⏱ زمان: ${escapeHTML(details.runtime?.toString() || "ناموجود")} دقیقه
-🏷 ژانر: ${genresText}
-`.trim();
+🏷 ژانر: ${genresText}`;
 
-      // ارسال عکس با اطلاعات پایه
       const posterUrl = details.poster_path 
         ? `https://image.tmdb.org/t/p/w500${details.poster_path}`
         : null;
@@ -218,54 +208,63 @@ bot.on("message", async (ctx) => {
         await ctx.reply(mainCaption, { parse_mode: "HTML" });
       }
 
-      // ارسال خلاصه اصلی
-      if (details.overview) {
-        const overviewMessage = `📜 <b>خلاصه اصلی:</b>\n${escapeHTML(details.overview)}`;
+      // 2️⃣ پیام دوم: خلاصه اصلی انگلیسی
+      if (details.overview && details.overview.trim()) {
+        const overviewMessage = `📜 <b>خلاصه اصلی:</b>\n\n${escapeHTML(details.overview)}`;
         await ctx.reply(overviewMessage, { parse_mode: "HTML" });
-      }
-
-      // ارسال خلاصه ترجمه شده
-      if (overviewFa && overviewFa !== "خلاصه موجود نیست.") {
-        const translatedOverviewMessage = `📜 <b>خلاصه ترجمه شده:</b>\n${escapeHTML(overviewFa)}`;
-        await ctx.reply(translatedOverviewMessage, { parse_mode: "HTML" });
-      }
-
-      // ارسال فیلم‌های مشابه
-      if (similarMovies.length > 0) {
-        const similarMessage = `🎬 <b>فیلم‌های مشابه:</b>\n${similarMovies
-          .map(m => `• ${escapeHTML(m.title || "")} (${escapeHTML(m.release_date?.slice(0,4) || "نامشخص")})`)
-          .join("\n")}`;
-        await ctx.reply(similarMessage, { parse_mode: "HTML" });
-      }
-
-      // ارسال نقدها
-      if (reviews.length > 0) {
-        const review = reviews[0];
+        
+        // 3️⃣ پیام سوم: ترجمه خلاصه
         try {
-          let content = review.content || "";
-          let translatedReview = "";
-          if (content) {
-            try {
-              const tr = await gTranslate(content, { to: "fa" });
-              translatedReview = tr.text || content;
-            } catch (translateErr) {
-              console.error("Review translation error:", translateErr);
-              translatedReview = content;
-            }
+          const translated = await gTranslate(details.overview, { to: "fa" });
+          if (translated && translated.text) {
+            const translatedMessage = `📜 <b>خلاصه ترجمه شده:</b>\n\n${escapeHTML(translated.text)}`;
+            await ctx.reply(translatedMessage, { parse_mode: "HTML" });
           }
-          
-          const reviewMessage = `📝 <b>نقد از ${escapeHTML(review.author || "ناشناس")}:</b>\n\n<b>متن اصلی:</b>\n${escapeHTML(truncateText(content, 800))}\n\n<b>ترجمه:</b>\n${escapeHTML(truncateText(translatedReview, 800))}`;
-          await ctx.reply(reviewMessage, { parse_mode: "HTML" });
-        } catch (reviewErr) {
-          console.error("Review processing error:", reviewErr);
-          await ctx.reply("📝 <b>نقد:</b>\nخطا در نمایش نقد.", { parse_mode: "HTML" });
+        } catch (err) {
+          console.error("Translation error:", err);
         }
       }
 
-      // تریلر
+      // 4️⃣ پیام چهارم: فیلم‌های مشابه
+      const similarMovies = details.similar?.results?.slice(0, 5) || [];
+      if (similarMovies.length > 0) {
+        const similarList = similarMovies
+          .map((m, index) => `${index + 1}. ${escapeHTML(m.title || "")} (${escapeHTML(m.release_date?.slice(0,4) || "نامشخص")})`)
+          .join("\n");
+        
+        const similarMessage = `🎬 <b>فیلم‌های مشابه:</b>\n\n${similarList}`;
+        await ctx.reply(similarMessage, { parse_mode: "HTML" });
+      }
+
+      // 5️⃣ و 6️⃣ پیام‌های نقد
+      const reviews = details.reviews?.results?.slice(0, 2) || [];
+      for (let i = 0; i < reviews.length; i++) {
+        const review = reviews[i];
+        try {
+          if (review.content && review.content.trim()) {
+            const reviewMessage = `📝 <b>نقد ${i + 1} - ${escapeHTML(review.author || "ناشناس")}:</b>\n\n${escapeHTML(review.content)}`;
+            await ctx.reply(reviewMessage, { parse_mode: "HTML" });
+            
+            // ترجمه نقد
+            try {
+              const translatedReview = await gTranslate(review.content, { to: "fa" });
+              if (translatedReview && translatedReview.text) {
+                const translatedReviewMessage = `🔄 <b>ترجمه نقد ${i + 1}:</b>\n\n${escapeHTML(translatedReview.text)}`;
+                await ctx.reply(translatedReviewMessage, { parse_mode: "HTML" });
+              }
+            } catch (translateErr) {
+              console.error("Review translation error:", translateErr);
+            }
+          }
+        } catch (reviewErr) {
+          console.error("Review processing error:", reviewErr);
+        }
+      }
+
+      // 7️⃣ پیام هفتم: تریلر
       if (trailerUrl) {
         await ctx.reply(
-          "کیفیت مورد نظر برای تریلر رو انتخاب کن:",
+          "🎥 تریلر موجود است! کیفیت مورد نظر را انتخاب کنید:",
           Markup.inlineKeyboard([
             [Markup.button.callback("360p", "quality_360")],
             [Markup.button.callback("480p", "quality_480")],
@@ -273,12 +272,10 @@ bot.on("message", async (ctx) => {
             [Markup.button.callback("1080p", "quality_1080")],
           ])
         );
-        // Note: Session handling needs telegraf-session-local or similar middleware
-        // ctx.session = ctx.session || {};
-        // ctx.session.trailerUrl = trailerUrl;
       } else {
-        await ctx.reply("🚫 تریلر موجود نیست.");
+        await ctx.reply("🚫 متاسفانه تریلری برای این فیلم موجود نیست.");
       }
+
       return;
     }
 
