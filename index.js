@@ -30,10 +30,15 @@ bot.use((ctx, next) => {
   return next();
 });
 
-// Escape function for MarkdownV2
-function escapeMarkdownV2(text) {
+// Escape function for HTML
+function escapeHTML(text) {
   if (!text) return "";
-  return text.replace(/([\_\*\[\]\(\)\~\`\>\#\+\-\=\|\{\}\.\!\\])/g, '\\$1');
+  return text.toString()
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#x27;");
 }
 
 // Truncate text to a max length
@@ -179,7 +184,7 @@ bot.on("message", async (ctx) => {
 
       // ژانرها
       const genresText = details.genres && details.genres.length > 0
-        ? details.genres.map(g => escapeMarkdownV2(g.name)).join(" | ")
+        ? details.genres.map(g => escapeHTML(g.name)).join(" | ")
         : "نامشخص";
 
       // فیلم‌های مشابه (3 تا)
@@ -188,7 +193,7 @@ bot.on("message", async (ctx) => {
       if (similarMovies.length > 0) {
         similarText = "\n\n🎬 فیلم‌های مشابه:\n";
         similarText += similarMovies
-          .map(m => `- ${escapeMarkdownV2(m.title)} (${escapeMarkdownV2(m.release_date?.slice(0,4) || "نامشخص")})`)
+          .map(m => `• ${escapeHTML(m.title)} (${escapeHTML(m.release_date?.slice(0,4) || "نامشخص")})`)
           .join("\n");
       } else {
         similarText = "\n\n🎬 فیلم مشابه یافت نشد.";
@@ -215,16 +220,16 @@ bot.on("message", async (ctx) => {
 
       // ساخت کپشن
       let caption = `
-🎬 *${escapeMarkdownV2(details.title)}* (${escapeMarkdownV2(details.release_date?.slice(0, 4) || "نامشخص")})
-⭐ امتیاز: ${details.vote_average}/10
-⏱ زمان: ${details.runtime || "ناموجود"} دقیقه
+🎬 <b>${escapeHTML(details.title)}</b> (${escapeHTML(details.release_date?.slice(0, 4) || "نامشخص")})
+⭐ امتیاز: ${escapeHTML(details.vote_average?.toString() || "ناموجود")}/10
+⏱ زمان: ${escapeHTML(details.runtime?.toString() || "ناموجود")} دقیقه
 🏷 ژانر: ${genresText}
 
 📜 خلاصه اصلی:
-${escapeMarkdownV2(truncateText(details.overview || "موجود نیست."))}
+${escapeHTML(truncateText(details.overview || "موجود نیست."))}
 
 📜 خلاصه ترجمه شده:
-${escapeMarkdownV2(truncateText(overviewFa))}
+${escapeHTML(truncateText(overviewFa))}
 ${similarText}
 ${reviewsText}
 `;
@@ -236,7 +241,7 @@ ${reviewsText}
 
       await ctx.replyWithPhoto(
         `https://image.tmdb.org/t/p/w500${details.poster_path}`,
-        { caption, parse_mode: "MarkdownV2" }
+        { caption, parse_mode: "HTML" }
       );
 
       if (trailerUrl) {
