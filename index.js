@@ -30,23 +30,22 @@ bot.use((ctx, next) => {
   return next();
 });
 
-// تابع فرار کاراکترهای MarkdownV2
+// Escape function for MarkdownV2
 function escapeMarkdownV2(text) {
   if (!text) return "";
-  return text.replace(/([_*\[\]()~`>#+\-=|{}.!\\])/g, "\\$1");
+  return text.replace(/([\_\*\[\]\(\)\~\`\>\#\+\-\=\|\{\}\.\!\\])/g, '\\$1');
+}
+
+// Truncate text to a max length
+function truncateText(text, maxLength = 700) {
+  if (text.length <= maxLength) return text;
+  return text.slice(0, maxLength) + "...";
 }
 
 // TMDB Movie Functions
 async function searchMovie(query) {
-  // جستجو زبان انگلیسی
-  let res = await axios.get(`${TMDB_BASE}/search/movie`, {
+  const res = await axios.get(`${TMDB_BASE}/search/movie`, {
     params: { api_key: TMDB_KEY, query, language: "en-US" },
-  });
-  if (res.data.results.length > 0) return res.data.results[0];
-
-  // اگر پیدا نشد، جستجو فارسی
-  res = await axios.get(`${TMDB_BASE}/search/movie`, {
-    params: { api_key: TMDB_KEY, query, language: "fa-IR" },
   });
   return res.data.results[0] || null;
 }
@@ -68,7 +67,7 @@ function findTrailer(details) {
   return trailer ? `https://www.youtube.com/watch?v=${trailer.key}` : null;
 }
 
-// دانلود فایل با پیشرفت
+// File download with progress
 async function downloadFileWithProgress(ctx, fileUrl, destPath, progressMsgId) {
   return new Promise((resolve, reject) => {
     axios({
@@ -106,7 +105,7 @@ async function downloadFileWithProgress(ctx, fileUrl, destPath, progressMsgId) {
   });
 }
 
-// آپلود فایل با پیشرفت به گوگل درایو
+// File upload with progress to Google Drive
 async function uploadFileWithProgress(ctx, filePath, fileName, progressMsgId) {
   return new Promise(async (resolve, reject) => {
     const fileSize = fs.statSync(filePath).size;
@@ -151,142 +150,114 @@ async function uploadFileWithProgress(ctx, filePath, fileName, progressMsgId) {
   });
 }
 
-// دریافت پیام (جستجو فیلم)
+// Message handler
 bot.on("message", async (ctx) => {
   try {
-    if (!ctx.message.text) return;
+    // Text message → search movie
+    if (ctx.message.text) {
+      const query = ctx.message.text.trim();
+      if (!query) return ctx.reply("لطفا نام فیلم را ارسال کنید.");
 
-    const query = ctx.message.text.trim();
-    if (!query) return ctx.reply("لطفا نام فیلم را ارسال کنید.");
+      await ctx.reply("🔍 در حال جستجو...");
 
-    await ctx.reply("🔍 در حال جستجو...");
+      const movie = await searchMovie(query);
+      if (!movie) return ctx.reply("❌ فیلمی پیدا نشد.");
 
-    const movie = await searchMovie(query);
-    if (!movie) return ctx.reply("❌ فیلمی پیدا نشد.");
+      const details = await getMovieDetails(movie.id);
+      const trailerUrl = findTrailer(details);
 
-    const details = await getMovieDetails(movie.id);
-    const trailerUrl = findTrailer(details);
-
-    // ترجمه خلاصه فیلم
-    let overviewFa = "خلاصه موجود نیست.";
-    if (details.overview) {
-      try {
-        const translated = await gTranslate(details.overview, { to: "fa" });
-        overviewFa = translated.text;
-      } catch {
-        overviewFa = details.overview;
-      }
-    }
-
-    // ژانرها
-    let genresText = "نامشخص";
-    if (details.genres && details.genres.length > 0) {
-      genresText = details.genres.map((g) => escapeMarkdownV2(g.name)).join(" | ");
-    }
-
-    // فیلم‌های مشابه (3 تا)
-    const similarMovies = details.similar?.results?.slice(0, 3) || [];
-    let similarText = "";
-    if (similarMovies.length > 0) {
-      similarText = "\n\n🎬 فیلم‌های مشابه:\n";
-      similarText += similarMovies
-        .map(
-          (m) =>
-            `- ${escapeMarkdownV2(m.title)} (${escapeMarkdownV2(m.release_date?.slice(0, 4) || "نامشخص")})`
-        )
-        .join("\n");
-    } else {
-      similarText = "\n\n🎬 فیلم مشابه یافت نشد.";
-    }
-
-    // نقدها (2 نقد اول) با ترجمه
-    const reviews = details.reviews?.results?.slice(0, 2) || [];
-    let reviewsText = "\n\n📝 نقدها:\n";
-    if (reviews.length === 0) {
-      reviewsText += "نقدی موجود نیست.";
-    } else {
-      for (const review of reviews) {
-        let content = review.content.length > 400 ? review.content.slice(0, 400) + "..." : review.content;
-        let translatedReview = "";
+      // ترجمه خلاصه
+      let overviewFa = "خلاصه موجود نیست.";
+      if (details.overview) {
         try {
-          const tr = await gTranslate(content, { to: "fa" });
-          translatedReview = tr.text.length > 400 ? tr.text.slice(0, 400) + "..." : tr.text;
+          const translated = await gTranslate(details.overview, { to: "fa" });
+          overviewFa = translated.text;
         } catch {
-          translatedReview = content;
+          overviewFa = details.overview;
         }
-        reviewsText += `\n*${escapeMarkdownV2(review.author)}*\n${escapeMarkdownV2(content)}\n\n${escapeMarkdownV2(translatedReview)}\n`;
       }
-    }
 
-    // خلاصه‌ها با escape
-    const overviewOriginal = escapeMarkdownV2((details.overview || "موجود نیست.").slice(0, 700));
-    const overviewFaEscaped = escapeMarkdownV2(overviewFa.slice(0, 700));
+      // ژانرها
+      const genresText = details.genres && details.genres.length > 0
+        ? details.genres.map(g => escapeMarkdownV2(g.name)).join(" | ")
+        : "نامشخص";
 
-    let caption = `
+      // فیلم‌های مشابه (3 تا)
+      const similarMovies = details.similar?.results?.slice(0, 3) || [];
+      let similarText = "";
+      if (similarMovies.length > 0) {
+        similarText = "\n\n🎬 فیلم‌های مشابه:\n";
+        similarText += similarMovies
+          .map(m => `- ${escapeMarkdownV2(m.title)} (${escapeMarkdownV2(m.release_date?.slice(0,4) || "نامشخص")})`)
+          .join("\n");
+      } else {
+        similarText = "\n\n🎬 فیلم مشابه یافت نشد.";
+      }
+
+      // نقدها (2 تا)
+      const reviews = details.reviews?.results?.slice(0, 2) || [];
+      let reviewsText = "\n\n📝 نقدها:\n";
+      if (reviews.length === 0) {
+        reviewsText += "نقدی موجود نیست.";
+      } else {
+        for (const review of reviews) {
+          let content = truncateText(review.content, 300);
+          let translatedReview = "";
+          try {
+            const tr = await gTranslate(content, { to: "fa" });
+            translatedReview = truncateText(tr.text, 300);
+          } catch {
+            translatedReview = content;
+          }
+          reviewsText += `\n*${escapeMarkdownV2(review.author)}*\n${escapeMarkdownV2(content)}\n\n${escapeMarkdownV2(translatedReview)}\n`;
+        }
+      }
+
+      // ساخت کپشن
+      let caption = `
 🎬 *${escapeMarkdownV2(details.title)}* (${escapeMarkdownV2(details.release_date?.slice(0, 4) || "نامشخص")})
 ⭐ امتیاز: ${details.vote_average}/10
 ⏱ زمان: ${details.runtime || "ناموجود"} دقیقه
 🏷 ژانر: ${genresText}
 
 📜 خلاصه اصلی:
-${overviewOriginal}
+${escapeMarkdownV2(truncateText(details.overview || "موجود نیست."))}
 
 📜 خلاصه ترجمه شده:
-${overviewFaEscaped}
+${escapeMarkdownV2(truncateText(overviewFa))}
 ${similarText}
 ${reviewsText}
 `;
 
-    // محدود کردن طول کپشن به 1000 کاراکتر
-    if (caption.length > 1000) {
-      caption = caption.slice(0, 1000) + "\n\n(متن کوتاه شده)";
-    }
+      // کوتاه کردن کپشن اگر خیلی طولانی شد (حدود 1000 کاراکتر)
+      if (caption.length > 1000) {
+        caption = caption.slice(0, 1000) + "\n\n(متن کوتاه شده)";
+      }
 
-    await ctx.replyWithPhoto(
-      `https://image.tmdb.org/t/p/w500${details.poster_path}`,
-      { caption, parse_mode: "MarkdownV2" }
-    );
-
-    if (trailerUrl) {
-      await ctx.reply(
-        "کیفیت مورد نظر برای تریلر رو انتخاب کن:",
-        Markup.inlineKeyboard([
-          [Markup.button.callback("360p", "quality_360")],
-          [Markup.button.callback("480p", "quality_480")],
-          [Markup.button.callback("720p", "quality_720")],
-          [Markup.button.callback("1080p", "quality_1080")],
-        ])
+      await ctx.replyWithPhoto(
+        `https://image.tmdb.org/t/p/w500${details.poster_path}`,
+        { caption, parse_mode: "MarkdownV2" }
       );
-      ctx.session = ctx.session || {};
-      ctx.session.trailerUrl = trailerUrl;
-    } else {
-      ctx.reply("🚫 تریلر موجود نیست.");
+
+      if (trailerUrl) {
+        await ctx.reply(
+          "کیفیت مورد نظر برای تریلر رو انتخاب کن:",
+          Markup.inlineKeyboard([
+            [Markup.button.callback("360p", "quality_360")],
+            [Markup.button.callback("480p", "quality_480")],
+            [Markup.button.callback("720p", "quality_720")],
+            [Markup.button.callback("1080p", "quality_1080")],
+          ])
+        );
+        ctx.session = ctx.session || {};
+        ctx.session.trailerUrl = trailerUrl;
+      } else {
+        ctx.reply("🚫 تریلر موجود نیست.");
+      }
+      return;
     }
-  } catch (err) {
-    console.error(err);
-    ctx.reply("❌ خطا در پردازش درخواست");
-  }
-});
 
-// دریافت کیفیت تریلر (callback query)
-bot.action(/quality_(.+)/, async (ctx) => {
-  try {
-    const quality = ctx.match[1];
-    const url = ctx.session?.trailerUrl;
-    if (!url) return ctx.reply("تریلر پیدا نشد.");
-
-    await ctx.reply(`لینک تریلر (${quality}): ${url}`);
-  } catch {
-    ctx.reply("❌ خطا در پردازش تریلر");
-  }
-});
-
-// بخش دریافت فایل و آپلود به گوگل درایو
-bot.on("message", async (ctx) => {
-  try {
-    // اگر پیام متنی هست، بالاتر پردازش شده؛ اینجا فایل رو هندل میکنیم
-    if (ctx.message.text) return;
-
+    // File message → upload to Google Drive
     let fileId, fileName;
     if (ctx.message.document) {
       fileId = ctx.message.document.file_id;
@@ -328,11 +299,11 @@ bot.on("message", async (ctx) => {
     fs.unlinkSync(tempPath);
   } catch (err) {
     console.error(err);
-    // اینجا خطا رو نادیده میگیریم چون قبلاً پیام متنی هندل شده
+    ctx.reply("❌ خطا در پردازش درخواست");
   }
 });
 
-// راه‌اندازی ربات با webhook
+// Launch bot with webhook only
 const port = process.env.PORT || 3000;
 bot.launch({
   webhook: {
