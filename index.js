@@ -6,6 +6,123 @@ const axios = require("axios");
 const path = require("path");
 const gTranslate = require("@iamtraction/google-translate");
 
+// Alternative translation services
+const axios = require("axios");
+
+// بهترین گزینه: Google Translate API با کلید رسمی
+async function translateWithGoogleAPI(text, targetLang = 'fa') {
+  if (!process.env.GOOGLE_TRANSLATE_API_KEY) {
+    throw new Error('Google Translate API key not found');
+  }
+  
+  try {
+    const response = await axios.post(`https://translation.googleapis.com/language/translate/v2`, {
+      q: text,
+      target: targetLang,
+      source: 'en'
+    }, {
+      params: {
+        key: process.env.GOOGLE_TRANSLATE_API_KEY
+      }
+    });
+    
+    return response.data.data.translations[0].translatedText;
+  } catch (error) {
+    console.error('Google Translate API error:', error);
+    throw error;
+  }
+}
+
+// گزینه دوم: MyMemory API (رایگان و بهتر)
+async function translateWithMyMemory(text, targetLang = 'fa') {
+  try {
+    const response = await axios.get('https://api.mymemory.translated.net/get', {
+      params: {
+        q: text,
+        langpair: `en|${targetLang}`,
+        de: process.env.MY_EMAIL || 'user@example.com' // برای rate limit بهتر
+      }
+    });
+    
+    if (response.data.responseStatus === 200) {
+      return response.data.responseData.translatedText;
+    } else {
+      throw new Error('MyMemory translation failed');
+    }
+  } catch (error) {
+    console.error('MyMemory translation error:', error);
+    throw error;
+  }
+}
+
+// گزینه سوم: LibreTranslate (اوپن سورس)
+async function translateWithLibreTranslate(text, targetLang = 'fa') {
+  const libreTranslateUrl = process.env.LIBRETRANSLATE_URL || 'https://libretranslate.de';
+  const apiKey = process.env.LIBRETRANSLATE_API_KEY; // اختیاری
+  
+  try {
+    const payload = {
+      q: text,
+      source: 'en',
+      target: targetLang,
+      format: 'text'
+    };
+    
+    if (apiKey) {
+      payload.api_key = apiKey;
+    }
+    
+    const response = await axios.post(`${libreTranslateUrl}/translate`, payload);
+    return response.data.translatedText;
+  } catch (error) {
+    console.error('LibreTranslate error:', error);
+    throw error;
+  }
+}
+
+// تابع اصلی ترجمه با fallback
+async function translateText(text, targetLang = 'fa') {
+  if (!text || text.length === 0) return text;
+  
+  // محدود کردن طول متن (APIs معمولا محدودیت دارند)
+  if (text.length > 5000) {
+    text = text.substring(0, 5000) + '...';
+  }
+  
+  const translationMethods = [
+    // اولویت اول: Google Translate API رسمی
+    async () => await translateWithGoogleAPI(text, targetLang),
+    
+    // اولویت دوم: MyMemory
+    async () => await translateWithMyMemory(text, targetLang),
+    
+    // اولویت سوم: LibreTranslate
+    async () => await translateWithLibreTranslate(text, targetLang),
+    
+    // اولویت آخر: کتابخانه فعلی
+    async () => {
+      const result = await gTranslate(text, { to: targetLang });
+      return result.text;
+    }
+  ];
+  
+  for (const method of translationMethods) {
+    try {
+      const result = await method();
+      if (result && result !== text) {
+        return result;
+      }
+    } catch (error) {
+      console.error('Translation method failed, trying next...', error.message);
+      continue;
+    }
+  }
+  
+  // اگر همه روش‌ها fail شدند، متن اصلی رو برگردون
+  console.warn('All translation methods failed, returning original text');
+  return text;
+}
+
 const bot = new Telegraf(process.env.BOT_TOKEN);
 const MY_TELEGRAM_ID = parseInt(process.env.MY_TELEGRAM_ID);
 const TMDB_KEY = process.env.TMDB_API_KEY;
@@ -215,13 +332,16 @@ bot.on("message", async (ctx) => {
         
         // 3️⃣ پیام سوم: ترجمه خلاصه
         try {
-          const translated = await gTranslate(details.overview, { to: "fa" });
-          if (translated && translated.text) {
-            const translatedMessage = `📜 <b>خلاصه ترجمه شده:</b>\n\n${escapeHTML(translated.text)}`;
+          const translatedText = await translateText(details.overview);
+          if (translatedText && translatedText !== details.overview) {
+            const translatedMessage = `📜 <b>خلاصه ترجمه شده:</b>\n\n${escapeHTML(translatedText)}`;
             await ctx.reply(translatedMessage, { parse_mode: "HTML" });
           }
         } catch (err) {
           console.error("Translation error:", err);
+          // در صورت خطا، متن اصلی رو نمایش بده
+          const fallbackMessage = `📜 <b>خلاصه (ترجمه ناموفق):</b>\n\n${escapeHTML(details.overview)}`;
+          await ctx.reply(fallbackMessage, { parse_mode: "HTML" });
         }
       }
 
@@ -247,13 +367,15 @@ bot.on("message", async (ctx) => {
             
             // ترجمه نقد
             try {
-              const translatedReview = await gTranslate(review.content, { to: "fa" });
-              if (translatedReview && translatedReview.text) {
-                const translatedReviewMessage = `🔄 <b>ترجمه نقد ${i + 1}:</b>\n\n${escapeHTML(translatedReview.text)}`;
+              const translatedReview = await translateText(review.content);
+              if (translatedReview && translatedReview !== review.content) {
+                const translatedReviewMessage = `🔄 <b>ترجمه نقد ${i + 1}:</b>\n\n${escapeHTML(translatedReview)}`;
                 await ctx.reply(translatedReviewMessage, { parse_mode: "HTML" });
               }
             } catch (translateErr) {
               console.error("Review translation error:", translateErr);
+              // در صورت خطا، پیغام خطا نمایش بده
+              await ctx.reply(`🔄 <b>ترجمه نقد ${i + 1}:</b>\n\nخطا در ترجمه.`, { parse_mode: "HTML" });
             }
           }
         } catch (reviewErr) {
