@@ -30,17 +30,6 @@ bot.use((ctx, next) => {
   return next();
 });
 
-// Utility function to escape HTML entities for Telegram
-function escapeHtml(text) {
-  if (!text) return "";
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
-}
-
 // TMDB Movie Functions
 async function searchMovie(query) {
   const res = await axios.get(`${TMDB_BASE}/search/movie`, {
@@ -51,11 +40,7 @@ async function searchMovie(query) {
 
 async function getMovieDetails(id) {
   const res = await axios.get(`${TMDB_BASE}/movie/${id}`, {
-    params: {
-      api_key: TMDB_KEY,
-      append_to_response: "videos,similar,reviews",
-      language: "en-US",
-    },
+    params: { api_key: TMDB_KEY, append_to_response: "videos,similar,reviews", language: "en-US" },
   });
   return res.data;
 }
@@ -66,36 +51,10 @@ function findTrailer(details) {
   return trailer ? `https://www.youtube.com/watch?v=${trailer.key}` : null;
 }
 
-// Compose reviews text (show max 3 reviews)
-async function getReviewsText(reviews) {
-  if (!reviews || !reviews.results || reviews.results.length === 0) {
-    return "نقدی یافت نشد.";
-  }
-
-  let text = "";
-  const sliceReviews = reviews.results.slice(0, 3);
-  for (const review of sliceReviews) {
-    let content = review.content.length > 300 ? review.content.slice(0, 300) + "..." : review.content;
-
-    // Try translating review content
-    let translated = "";
-    try {
-      const tr = await gTranslate(content, { to: "fa" });
-      translated = tr.text;
-    } catch {
-      translated = "";
-    }
-
-    text += `<b>نقد از ${escapeHtml(review.author)}:</b>\n`;
-    text += `${escapeHtml(content)}\n`;
-    if (translated) {
-      text += `<i>ترجمه:</i> ${escapeHtml(translated)}\n\n`;
-    } else {
-      text += "\n";
-    }
-  }
-
-  return text;
+// Escape Markdown special characters in text to avoid parsing errors
+function escapeMarkdown(text) {
+  if (!text) return "";
+  return text.replace(/[_*[\]()~`>#+\-=|{}.!\\]/g, "\\$&");
 }
 
 // File download with progress
@@ -197,22 +156,12 @@ bot.on("message", async (ctx) => {
       const details = await getMovieDetails(movie.id);
       const trailerUrl = findTrailer(details);
 
-      let overviewFa = "خلاصه موجود نیست.";
-      if (details.overview) {
-        try {
-          const translated = await gTranslate(details.overview, { to: "fa" });
-          overviewFa = translated.text;
-        } catch {
-          overviewFa = details.overview;
-        }
-      }
-
       // ژانرها
       const genresText = details.genres && details.genres.length > 0
         ? details.genres.map((g) => g.name).join(" | ")
         : "نامشخص";
 
-      // فیلم‌های مشابه (حداکثر 3 تا)
+      // فیلم‌های مشابه (تا 3 تا)
       const similarMovies = details.similar && details.similar.results
         ? details.similar.results.slice(0, 3)
         : [];
@@ -221,38 +170,68 @@ bot.on("message", async (ctx) => {
       if (similarMovies.length > 0) {
         similarText = "";
         similarMovies.forEach((m) => {
-          similarText += `- ${m.title} (${m.release_date?.slice(0, 4) || "نامشخص"})\n`;
+          similarText += `- ${escapeMarkdown(m.title)} (${m.release_date?.slice(0,4) || "نامشخص"})\n`;
         });
       } else {
         similarText = "فیلم مشابه یافت نشد.";
       }
 
-      // نقدهای کوتاه
-      const reviewsText = await getReviewsText(details.reviews);
+      // خلاصه ترجمه شده
+      let overviewFa = "خلاصه موجود نیست.";
+      if (details.overview) {
+        try {
+          const translated = await gTranslate(details.overview, { to: "fa" });
+          overviewFa = escapeMarkdown(translated.text);
+        } catch {
+          overviewFa = escapeMarkdown(details.overview);
+        }
+      }
 
+      // نقدها (تا 3 نقد)
+      const reviews = details.reviews && details.reviews.results
+        ? details.reviews.results.slice(0, 3)
+        : [];
+
+      let reviewsText = "";
+      for (const review of reviews) {
+        let contentFa = "";
+        try {
+          const translated = await gTranslate(review.content, { to: "fa" });
+          contentFa = escapeMarkdown(translated.text);
+        } catch {
+          contentFa = escapeMarkdown(review.content);
+        }
+        reviewsText += `\n\n📝 نقد از ${escapeMarkdown(review.author)}:\n\n${contentFa}`;
+      }
+
+      // کپشن کوتاه برای عکس
       const caption = `
-<b>🎬 ${escapeHtml(details.title)}</b> (${escapeHtml(details.release_date?.slice(0, 4) || "نامشخص")})
+🎬 *${escapeMarkdown(details.title)}* (${details.release_date?.slice(0, 4) || "نامشخص"})
 ⭐ امتیاز: ${details.vote_average}/10
-⏱ زمان: ${details.runtime || "نامشخص"} دقیقه
-🏷 ژانر: ${escapeHtml(genresText)}
-
-<b>📜 خلاصه اصلی:</b>
-${escapeHtml(details.overview)}
-
-<b>📜 خلاصه ترجمه شده:</b>
-${escapeHtml(overviewFa)}
-
-<b>🎬 فیلم‌های مشابه:</b>
-${escapeHtml(similarText)}
-
-<b>📝 نقدهای کوتاه:</b>
-${escapeHtml(reviewsText)}
-`;
+⏱ زمان: ${details.runtime || "ناموجود"} دقیقه
+🏷 ژانر: ${escapeMarkdown(genresText)}
+      `;
 
       await ctx.replyWithPhoto(
         `https://image.tmdb.org/t/p/w500${details.poster_path}`,
-        { caption, parse_mode: "HTML" }
+        { caption, parse_mode: "MarkdownV2" }
       );
+
+      // ارسال متن طولانی‌تر جداگانه
+      const longText = `
+📜 خلاصه اصلی:
+${escapeMarkdown(details.overview || "موجود نیست.")}
+
+📜 خلاصه ترجمه شده:
+${overviewFa}
+
+🎬 فیلم‌های مشابه:
+${similarText}
+
+${reviewsText}
+      `;
+
+      await ctx.reply(longText, { parse_mode: "MarkdownV2" });
 
       if (trailerUrl) {
         await ctx.reply(
