@@ -4,7 +4,6 @@ const { google } = require("googleapis");
 const fs = require("fs");
 const axios = require("axios");
 const path = require("path");
-const http = require("http");
 const gTranslate = require("@iamtraction/google-translate");
 
 const bot = new Telegraf(process.env.BOT_TOKEN);
@@ -31,7 +30,7 @@ bot.use((ctx, next) => {
   return next();
 });
 
-// =================== TMDB Movie Functions ===================
+// TMDB Movie Functions
 async function searchMovie(query) {
   const res = await axios.get(`${TMDB_BASE}/search/movie`, {
     params: { api_key: TMDB_KEY, query, language: "en-US" },
@@ -52,7 +51,7 @@ function findTrailer(details) {
   return trailer ? `https://www.youtube.com/watch?v=${trailer.key}` : null;
 }
 
-// =================== File Download/Upload ===================
+// File download with progress
 async function downloadFileWithProgress(ctx, fileUrl, destPath, progressMsgId) {
   return new Promise((resolve, reject) => {
     axios({
@@ -90,6 +89,7 @@ async function downloadFileWithProgress(ctx, fileUrl, destPath, progressMsgId) {
   });
 }
 
+// File upload with progress to Google Drive
 async function uploadFileWithProgress(ctx, filePath, fileName, progressMsgId) {
   return new Promise(async (resolve, reject) => {
     const fileSize = fs.statSync(filePath).size;
@@ -134,10 +134,10 @@ async function uploadFileWithProgress(ctx, filePath, fileName, progressMsgId) {
   });
 }
 
-// =================== Handlers ===================
+// Message handler
 bot.on("message", async (ctx) => {
   try {
-    // اگر پیام متن بود → جستجوی فیلم
+    // Text message → search movie
     if (ctx.message.text) {
       const query = ctx.message.text.trim();
       if (!query) return ctx.reply("لطفا نام فیلم را ارسال کنید.");
@@ -190,7 +190,7 @@ bot.on("message", async (ctx) => {
       return;
     }
 
-    // اگر پیام فایل بود → آپلود به گوگل درایو
+    // File message → upload to Google Drive
     let fileId, fileName;
     if (ctx.message.document) {
       fileId = ctx.message.document.file_id;
@@ -236,31 +236,15 @@ bot.on("message", async (ctx) => {
   }
 });
 
-// =================== Launch Mode ===================
-const isRender = !!process.env.RENDER_EXTERNAL_URL;
+// Launch bot with webhook only
 const port = process.env.PORT || 3000;
-
-if (isRender) {
-  // Render: use webhook, Telegraf starts server internally
-  bot.launch({
-    webhook: {
-      domain: process.env.RENDER_EXTERNAL_URL,
-      port: port,
-    },
-  });
-  console.log(`🤖 Bot started with webhook on ${process.env.RENDER_EXTERNAL_URL}`);
-} else {
-  // Local: polling + keep-alive server
-  bot.launch();
-  console.log("🤖 Bot launched with polling");
-
-  http.createServer((req, res) => {
-    res.writeHead(200, { "Content-Type": "text/plain" });
-    res.end("Bot is running\n");
-  }).listen(port);
-
-  console.log(`🌐 Keep-alive server is running on port ${port}`);
-}
+bot.launch({
+  webhook: {
+    domain: process.env.RENDER_EXTERNAL_URL,
+    port: port,
+  },
+});
+console.log(`🤖 Bot started with webhook on ${process.env.RENDER_EXTERNAL_URL}`);
 
 process.once("SIGINT", () => bot.stop("SIGINT"));
 process.once("SIGTERM", () => bot.stop("SIGTERM"));
