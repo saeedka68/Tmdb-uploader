@@ -295,6 +295,10 @@ async function showMovieDetails(ctx, details) {
     }
   }
 
+if (trailerUrl) {
+  await ctx.reply(`🎥 <b>لینک تریلر:</b>\n<a href="${trailerUrl}">${trailerUrl}</a>`, { parse_mode: "HTML" });
+}
+
   if (trailerUrl) {
     await ctx.reply(
       "🎥 تریلر موجود است! کیفیت مورد نظر را انتخاب کنید:",
@@ -414,6 +418,10 @@ async function showTVSeriesDetails(ctx, details) {
       console.error("Review processing error:", reviewErr);
     }
   }
+
+if (trailerUrl) {
+  await ctx.reply(`🎥 <b>لینک تریلر:</b>\n<a href="${trailerUrl}">${trailerUrl}</a>`, { parse_mode: "HTML" });
+}
 
   if (trailerUrl) {
     await ctx.reply(
