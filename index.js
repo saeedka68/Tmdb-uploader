@@ -1,5 +1,5 @@
 require("dotenv").config();
-const { Telegraf, Markup } = require("telegraf");
+const { Telegraf, Markup, session } = require("telegraf");
 const { google } = require("googleapis");
 const fs = require("fs");
 const axios = require("axios");
@@ -29,6 +29,9 @@ bot.use((ctx, next) => {
   }
   return next();
 });
+
+// Session middleware
+bot.use(session({ defaultSession: () => ({}) }));
 
 // Escape function for HTML
 function escapeHTML(text) {
@@ -295,11 +298,10 @@ async function showMovieDetails(ctx, details) {
     }
   }
 
-if (trailerUrl) {
-  await ctx.reply(`🎥 <b>لینک تریلر:</b>\n<a href="${trailerUrl}">${trailerUrl}</a>`, { parse_mode: "HTML" });
-}
-
   if (trailerUrl) {
+    // ذخیره trailerUrl در session
+    ctx.session.trailerUrl = trailerUrl;
+    
     await ctx.reply(
       "🎥 تریلر موجود است! کیفیت مورد نظر را انتخاب کنید:",
       Markup.inlineKeyboard([
@@ -307,6 +309,7 @@ if (trailerUrl) {
         [Markup.button.callback("480p", "quality_480")],
         [Markup.button.callback("720p", "quality_720")],
         [Markup.button.callback("1080p", "quality_1080")],
+        [Markup.button.url("🎬 مشاهده مستقیم", trailerUrl)]
       ])
     );
   } else {
@@ -419,11 +422,10 @@ async function showTVSeriesDetails(ctx, details) {
     }
   }
 
-if (trailerUrl) {
-  await ctx.reply(`🎥 <b>لینک تریلر:</b>\n<a href="${trailerUrl}">${trailerUrl}</a>`, { parse_mode: "HTML" });
-}
-
   if (trailerUrl) {
+    // ذخیره trailerUrl در session
+    ctx.session.trailerUrl = trailerUrl;
+    
     await ctx.reply(
       "🎥 تریلر موجود است! کیفیت مورد نظر را انتخاب کنید:",
       Markup.inlineKeyboard([
@@ -431,6 +433,7 @@ if (trailerUrl) {
         [Markup.button.callback("480p", "quality_480")],
         [Markup.button.callback("720p", "quality_720")],
         [Markup.button.callback("1080p", "quality_1080")],
+        [Markup.button.url("🎬 مشاهده مستقیم", trailerUrl)]
       ])
     );
   } else {
@@ -829,9 +832,52 @@ bot.on("callback_query", async (ctx) => {
     
     if (data.startsWith("quality_")) {
       const quality = data.replace("quality_", "");
-      await ctx.answerCbQuery(`انتخاب شد: ${quality}p`);
+      const trailerUrl = ctx.session?.trailerUrl;
       
-      await ctx.reply("🚧 قابلیت دانلود تریلر در حال توسعه است.");
+      if (!trailerUrl) {
+        await ctx.answerCbQuery("❌ لینک تریلر موجود نیست");
+        return;
+      }
+
+      await ctx.answerCbQuery(`کیفیت ${quality}p انتخاب شد`);
+      
+      // تنظیم پارامتر کیفیت برای یوتیوب
+      const qualityParams = {
+        '360': '&vq=small',
+        '480': '&vq=medium', 
+        '720': '&vq=hd720',
+        '1080': '&vq=hd1080'
+      };
+      
+      const qualityUrl = trailerUrl + (qualityParams[quality] || '');
+      
+      const message = `🎥 <b>تریلر با کیفیت ${quality}p آماده شد!</b>\n\n💡 <i>روی دکمه زیر کلیک کن تا تریلر در یوتیوب باز بشه</i>\n\n🔗 لینک مستقیم: <code>${trailerUrl}</code>`;
+      
+      await ctx.reply(message, {
+        parse_mode: "HTML",
+        reply_markup: Markup.inlineKeyboard([
+          [Markup.button.url(`🎬 مشاهده ${quality}p`, qualityUrl)],
+          [Markup.button.url("📱 باز کردن در اپ یوتیوب", trailerUrl.replace('https://www.youtube.com/watch?v=', 'youtube://'))],
+          [Markup.button.callback("🔄 انتخاب کیفیت دیگر", "back_to_quality")]
+        ]).reply_markup
+      });
+      
+      // پاک کردن session برای صرفه‌جویی در حافظه
+      delete ctx.session.trailerUrl;
+    }
+    
+    // اضافه کردن callback برای برگشت به انتخاب کیفیت
+    if (data === "back_to_quality") {
+      await ctx.answerCbQuery("انتخاب کیفیت");
+      await ctx.reply(
+        "🎥 کیفیت مورد نظر را انتخاب کنید:",
+        Markup.inlineKeyboard([
+          [Markup.button.callback("360p", "quality_360")],
+          [Markup.button.callback("480p", "quality_480")],
+          [Markup.button.callback("720p", "quality_720")],
+          [Markup.button.callback("1080p", "quality_1080")]
+        ])
+      );
     }
   } catch (err) {
     console.error("Callback query error:", err);
