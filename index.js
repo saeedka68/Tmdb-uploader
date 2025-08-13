@@ -464,6 +464,7 @@ async function showMovieDetails(ctx, details) {
     await ctx.reply("🚫 متاسفانه تریلری برای این فیلم پیدا نشد.");
   }
 }
+
 // Show TV series details function
 async function showTVSeriesDetails(ctx, details) {
   const genresText = details.genres && details.genres.length > 0
@@ -693,6 +694,7 @@ async function uploadFileWithProgress(ctx, filePath, fileName, progressMsgId) {
     }
   });
 }
+
 // Helper functions for search
 async function searchAndShowMovies(ctx, query) {
   await ctx.reply("🎬 در حال جستجو در فیلم‌ها...");
@@ -1139,4 +1141,84 @@ bot.on("callback_query", async (ctx) => {
 
     // دانلود تریلر
     if (data.startsWith("download_")) {
-      const quality = data.replace
+      const quality = data.replace("download_", "");
+      const trailerUrl = ctx.session?.trailerUrl;
+      
+      if (!trailerUrl) {
+        await ctx.answerCbQuery("❌ لینک تریلر موجود نیست");
+        return;
+      }
+
+      await ctx.answerCbQuery(`لینک کپی شد!`);
+      
+      const downloadMessage = `📥 <b>دانلود تریلر با کیفیت ${quality}p</b>\n\n🔗 <b>لینک کپی شده:</b>\n<code>${trailerUrl}</code>\n\n📋 <b>مراحل دانلود:</b>\n1️⃣ روی دکمه زیر کلیک کن تا @downloaditbot باز بشه\n2️⃣ لینک رو که کپی شده پیست کن\n3️⃣ کیفیت ${quality}p رو انتخاب کن\n4️⃣ منتظر بمون تا دانلود کامل بشه!\n\n💡 <i>اگه ربات جواب نداد، چند دقیقه صبر کن و دوباره امتحان کن</i>`;
+      
+      await ctx.reply(downloadMessage, {
+        parse_mode: "HTML",
+        reply_markup: Markup.inlineKeyboard([
+          [Markup.button.url("🤖 برو به @downloaditbot", "https://t.me/downloaditbot")],
+          [Markup.button.callback("📋 کپی دوباره", `copy_link`)],
+          [Markup.button.callback("🔙 برگشت", "back_to_trailers")]
+        ]).reply_markup
+      });
+    }
+
+    // کپی لینک
+    if (data === "copy_link") {
+      const trailerUrl = ctx.session?.trailerUrl;
+      if (trailerUrl) {
+        await ctx.answerCbQuery("لینک دوباره کپی شد!");
+        await ctx.reply(`🔗 <b>لینک تریلر:</b>\n<code>${trailerUrl}</code>\n\n📋 روی لینک کلیک کن تا کپی بشه`, {
+          parse_mode: "HTML"
+        });
+      } else {
+        await ctx.answerCbQuery("❌ لینک موجود نیست");
+      }
+    }
+
+    // راهنمای دانلود
+    if (data === "download_help") {
+      await ctx.answerCbQuery();
+      
+      const helpMessage = `📥 <b>راهنمای دانلود تریلر</b>\n\n🔢 <b>مراحل:</b>\n1️⃣ پلتفرم دلخواه رو انتخاب کن\n2️⃣ کیفیت مورد نظر رو انتخاب کن\n3️⃣ روی "📥 دانلود" کلیک کن\n4️⃣ لینک خودکار کپی میشه\n5️⃣ برو به @downloaditbot\n6️⃣ لینک رو Send کن\n7️⃣ کیفیت رو انتخاب کن\n8️⃣ منتظر دانلود بمون\n\n⚡ <b>نکات:</b>\n• اگه ربات جواب نداد، 2-3 دقیقه صبر کن\n• کیفیت 720p معمولاً بهترین انتخابه\n• فایل‌های بزرگ بیشتر طول میکشن\n\n🎥 <b>پلتفرم‌ها:</b>\n📺 یوتیوب - بهترین کیفیت\n🎬 ویمیو - کیفیت عالی\n📹 دیلی موشن - سرعت خوب\n🇮🇷 آپارات - محتوای محلی`;
+      
+      await ctx.reply(helpMessage, {
+        parse_mode: "HTML",
+        reply_markup: Markup.inlineKeyboard([
+          [Markup.button.url("🤖 برو به @downloaditbot", "https://t.me/downloaditbot")]
+        ]).reply_markup
+      });
+    }
+    
+  } catch (err) {
+    console.error("Callback query error:", err);
+    await ctx.answerCbQuery("❌ خطا در پردازش درخواست");
+  }
+});
+
+// Error handling
+bot.catch((err, ctx) => {
+  console.error("Bot error:", err);
+  ctx.reply("❌ خطای غیرمنتظره رخ داد").catch(console.error);
+});
+
+// Launch bot
+const port = process.env.PORT || 3000;
+
+if (process.env.NODE_ENV === "production") {
+  bot.launch({
+    webhook: {
+      domain: process.env.RENDER_EXTERNAL_URL,
+      port: port,
+    },
+  });
+  console.log(`🤖 Bot started with webhook on ${process.env.RENDER_EXTERNAL_URL}`);
+} else {
+  bot.launch();
+  console.log("🤖 Bot started in polling mode");
+}
+
+process.once("SIGINT", () => bot.stop("SIGINT"));
+process.once("SIGTERM", () => bot.stop("SIGTERM"));
+
+console.log("🚀 Telegram Movie Bot is running...");
