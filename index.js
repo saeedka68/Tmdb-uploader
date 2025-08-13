@@ -1048,7 +1048,7 @@ bot.on("callback_query", async (ctx) => {
         
         const downloadBots = {
           vimeo: "https://t.me/vimeodownloadbot",
-          aparat: "https://t.me/downloaditbot"
+          aparat: "https://t.me/download_it_bot"
         };
 
         await ctx.reply(message, {
@@ -1133,7 +1133,7 @@ bot.on("callback_query", async (ctx) => {
         reply_markup: Markup.inlineKeyboard([
           [Markup.button.url(`🎬 مشاهده ${quality}p`, qualityUrl)],
           [Markup.button.callback(`📥 دانلود ${quality}p`, `download_${quality}`)],
-          [Markup.button.url("🤖 برو به @downloaditbot", "https://t.me/downloaditbot")],
+          [Markup.button.url("🤖 برو به @download_it_bot", "https://t.me/download_it_bot")],
           [Markup.button.callback("🔄 انتخاب کیفیت دیگر", `select_${platform}`)]
         ]).reply_markup
       });
@@ -1156,7 +1156,7 @@ bot.on("callback_query", async (ctx) => {
       await ctx.reply(downloadMessage, {
         parse_mode: "HTML",
         reply_markup: Markup.inlineKeyboard([
-          [Markup.button.url("🤖 برو به @downloaditbot", "https://t.me/downloaditbot")],
+          [Markup.button.url("🤖 برو به @download_it_bot", "https://t.me/download_it_bot")],
           [Markup.button.callback("📋 کپی دوباره", `copy_link`)],
           [Markup.button.callback("🔙 برگشت", "back_to_trailers")]
         ]).reply_markup
@@ -1185,7 +1185,7 @@ bot.on("callback_query", async (ctx) => {
       await ctx.reply(helpMessage, {
         parse_mode: "HTML",
         reply_markup: Markup.inlineKeyboard([
-          [Markup.button.url("🤖 برو به @downloaditbot", "https://t.me/downloaditbot")]
+          [Markup.button.url("🤖 برو به @download_it_bot", "https://t.me/download_it_bot")]
         ]).reply_markup
       });
     }
