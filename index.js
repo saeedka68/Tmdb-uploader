@@ -1055,7 +1055,7 @@ bot.on("callback_query", async (ctx) => {
           parse_mode: "HTML",
           reply_markup: Markup.inlineKeyboard([
             [Markup.button.url(`🎬 مشاهده مستقیم`, allTrailers[platform])],
-            [Markup.button.url(`🤖 ربات دانلود`, downloadBots[platform] || "https://t.me/downloaditbot")],
+            [Markup.button.url(`🤖 ربات دانلود`, downloadBots[platform] || "https://t.me/@download_it_bot")],
             [Markup.button.callback("📋 کپی لینک", "copy_link")],
             [Markup.button.callback("🔙 برگشت به لیست", "back_to_trailers")]
           ]).reply_markup
