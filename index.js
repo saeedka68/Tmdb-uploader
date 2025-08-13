@@ -217,17 +217,142 @@ async function getTVSeriesDetails(id) {
   }
 }
 
-function findTrailer(details) {
-  if (!details || !details.videos || !details.videos.results) return null;
-  const videos = details.videos.results;
-  const trailer = videos.find((v) => v.site === "YouTube" && v.type === "Trailer");
-  return trailer ? `https://www.youtube.com/watch?v=${trailer.key}` : null;
+// Trailer search functions
+async function searchYouTubeTrailer(query) {
+  if (!process.env.YOUTUBE_API_KEY) return null;
+  
+  try {
+    const response = await axios.get('https://www.googleapis.com/youtube/v3/search', {
+      params: {
+        part: 'snippet',
+        q: query,
+        type: 'video',
+        maxResults: 1,
+        key: process.env.YOUTUBE_API_KEY,
+        order: 'relevance'
+      }
+    });
+
+    if (response.data.items && response.data.items.length > 0) {
+      const videoId = response.data.items[0].id.videoId;
+      return `https://www.youtube.com/watch?v=${videoId}`;
+    }
+  } catch (error) {
+    console.error("YouTube API search error:", error);
+  }
+  
+  return null;
+}
+
+async function searchVimeoTrailer(query) {
+  if (!process.env.VIMEO_ACCESS_TOKEN) return null;
+  
+  try {
+    const response = await axios.get('https://api.vimeo.com/videos', {
+      params: {
+        query: query,
+        per_page: 1,
+        sort: 'relevant'
+      },
+      headers: {
+        'Authorization': `Bearer ${process.env.VIMEO_ACCESS_TOKEN}`
+      }
+    });
+
+    if (response.data.data && response.data.data.length > 0) {
+      return response.data.data[0].link;
+    }
+  } catch (error) {
+    console.error("Vimeo API search error:", error);
+  }
+  
+  return null;
+}
+
+async function searchDailymotionTrailer(query) {
+  try {
+    const searchUrl = `https://www.dailymotion.com/search/${encodeURIComponent(query)}`;
+    const response = await axios.get(searchUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+      },
+      timeout: 5000
+    });
+
+    const match = response.data.match(/https:\/\/www\.dailymotion\.com\/video\/[a-zA-Z0-9]+/);
+    return match ? match[0] : null;
+  } catch (error) {
+    console.error("Dailymotion search error:", error);
+    return null;
+  }
+}
+
+async function searchAparatTrailer(query) {
+  try {
+    const response = await axios.get('https://www.aparat.com/api/fa/v1/video/video/search/text', {
+      params: {
+        text: query,
+        size: 1
+      },
+      timeout: 5000
+    });
+
+    if (response.data && response.data.data && response.data.data.length > 0) {
+      const videoId = response.data.data[0].id;
+      return `https://www.aparat.com/v/${videoId}`;
+    }
+  } catch (error) {
+    console.error("Aparat search error:", error);
+  }
+  
+  return null;
+}
+
+async function findAllTrailers(details) {
+  const movieTitle = details.title || details.name;
+  const year = (details.release_date || details.first_air_date)?.slice(0, 4);
+  const searchQuery = `${movieTitle} ${year} trailer`;
+  
+  const trailers = {
+    youtube: null,
+    vimeo: null,
+    dailymotion: null,
+    aparat: null
+  };
+
+  // تریلر یوتیوب از TMDB
+  if (details.videos && details.videos.results) {
+    const youtubeTrailer = details.videos.results.find(
+      v => v.site === "YouTube" && (v.type === "Trailer" || v.type === "Teaser")
+    );
+    if (youtubeTrailer) {
+      trailers.youtube = `https://www.youtube.com/watch?v=${youtubeTrailer.key}`;
+    }
+  }
+
+  // جستجوی اضافی در یوتیوب
+  if (!trailers.youtube) {
+    try {
+      const youtubeSearch = await searchYouTubeTrailer(searchQuery);
+      trailers.youtube = youtubeSearch;
+    } catch (error) {
+      console.error("YouTube search error:", error);
+    }
+  }
+
+  // جستجوی موازی در سایر پلتفرم‌ها
+  const searchPromises = [
+    searchVimeoTrailer(searchQuery).then(result => trailers.vimeo = result).catch(() => {}),
+    searchDailymotionTrailer(searchQuery).then(result => trailers.dailymotion = result).catch(() => {}),
+    searchAparatTrailer(searchQuery).then(result => trailers.aparat = result).catch(() => {})
+  ];
+
+  await Promise.allSettled(searchPromises);
+  return trailers;
 }
 
 // Show movie details function
 async function showMovieDetails(ctx, details) {
-  const trailerUrl = findTrailer(details);
-
   const genresText = details.genres && details.genres.length > 0
     ? details.genres.map(g => escapeHTML(g.name || "")).join(" | ")
     : "نامشخص";
@@ -298,29 +423,49 @@ async function showMovieDetails(ctx, details) {
     }
   }
 
-  if (trailerUrl) {
-    // ذخیره trailerUrl در session
-    ctx.session.trailerUrl = trailerUrl;
+  // جستجوی تریلر در همه منابع
+  const allTrailers = await findAllTrailers(details);
+  
+  // فیلتر کردن تریلرهای موجود
+  const availableTrailers = Object.entries(allTrailers).filter(([platform, url]) => url);
+  
+  if (availableTrailers.length > 0) {
+    // ذخیره تریلرها در session
+    ctx.session.allTrailers = allTrailers;
     
-    await ctx.reply(
-      "🎥 تریلر موجود است! کیفیت مورد نظر را انتخاب کنید:",
-      Markup.inlineKeyboard([
-        [Markup.button.callback("360p", "quality_360")],
-        [Markup.button.callback("480p", "quality_480")],
-        [Markup.button.callback("720p", "quality_720")],
-        [Markup.button.callback("1080p", "quality_1080")],
-        [Markup.button.url("🎬 مشاهده مستقیم", trailerUrl)]
-      ])
-    );
+    let trailerMessage = "🎥 <b>تریلرهای موجود:</b>\n\n";
+    const buttons = [];
+    
+    availableTrailers.forEach(([platform, url]) => {
+      const platformEmojis = {
+        youtube: "📺 یوتیوب",
+        vimeo: "🎬 ویمیو", 
+        dailymotion: "📹 دیلی موشن",
+        aparat: "🇮🇷 آپارات"
+      };
+      
+      trailerMessage += `${platformEmojis[platform]}: ${url}\n\n`;
+      
+      // اضافه کردن دکمه برای هر پلتفرم
+      buttons.push([
+        Markup.button.callback(`${platformEmojis[platform]} - انتخاب کیفیت`, `select_${platform}`),
+        Markup.button.url(`مشاهده مستقیم`, url)
+      ]);
+    });
+
+    await ctx.reply(trailerMessage, {
+      parse_mode: "HTML",
+      reply_markup: Markup.inlineKeyboard([
+        ...buttons,
+        [Markup.button.callback("📥 راهنمای دانلود", "download_help")]
+      ]).reply_markup
+    });
   } else {
-    await ctx.reply("🚫 متاسفانه تریلری برای این فیلم موجود نیست.");
+    await ctx.reply("🚫 متاسفانه تریلری برای این فیلم پیدا نشد.");
   }
 }
-
 // Show TV series details function
 async function showTVSeriesDetails(ctx, details) {
-  const trailerUrl = findTrailer(details);
-
   const genresText = details.genres && details.genres.length > 0
     ? details.genres.map(g => escapeHTML(g.name || "")).join(" | ")
     : "نامشخص";
@@ -422,22 +567,45 @@ async function showTVSeriesDetails(ctx, details) {
     }
   }
 
-  if (trailerUrl) {
-    // ذخیره trailerUrl در session
-    ctx.session.trailerUrl = trailerUrl;
+  // جستجوی تریلر در همه منابع
+  const allTrailers = await findAllTrailers(details);
+  
+  // فیلتر کردن تریلرهای موجود
+  const availableTrailers = Object.entries(allTrailers).filter(([platform, url]) => url);
+  
+  if (availableTrailers.length > 0) {
+    // ذخیره تریلرها در session
+    ctx.session.allTrailers = allTrailers;
     
-    await ctx.reply(
-      "🎥 تریلر موجود است! کیفیت مورد نظر را انتخاب کنید:",
-      Markup.inlineKeyboard([
-        [Markup.button.callback("360p", "quality_360")],
-        [Markup.button.callback("480p", "quality_480")],
-        [Markup.button.callback("720p", "quality_720")],
-        [Markup.button.callback("1080p", "quality_1080")],
-        [Markup.button.url("🎬 مشاهده مستقیم", trailerUrl)]
-      ])
-    );
+    let trailerMessage = "🎥 <b>تریلرهای موجود:</b>\n\n";
+    const buttons = [];
+    
+    availableTrailers.forEach(([platform, url]) => {
+      const platformEmojis = {
+        youtube: "📺 یوتیوب",
+        vimeo: "🎬 ویمیو", 
+        dailymotion: "📹 دیلی موشن",
+        aparat: "🇮🇷 آپارات"
+      };
+      
+      trailerMessage += `${platformEmojis[platform]}: ${url}\n\n`;
+      
+      // اضافه کردن دکمه برای هر پلتفرم
+      buttons.push([
+        Markup.button.callback(`${platformEmojis[platform]} - انتخاب کیفیت`, `select_${platform}`),
+        Markup.button.url(`مشاهده مستقیم`, url)
+      ]);
+    });
+
+    await ctx.reply(trailerMessage, {
+      parse_mode: "HTML",
+      reply_markup: Markup.inlineKeyboard([
+        ...buttons,
+        [Markup.button.callback("📥 راهنمای دانلود", "download_help")]
+      ]).reply_markup
+    });
   } else {
-    await ctx.reply("🚫 متاسفانه تریلری برای این سریال موجود نیست.");
+    await ctx.reply("🚫 متاسفانه تریلری برای این سریال پیدا نشد.");
   }
 }
 
@@ -525,7 +693,6 @@ async function uploadFileWithProgress(ctx, filePath, fileName, progressMsgId) {
     }
   });
 }
-
 // Helper functions for search
 async function searchAndShowMovies(ctx, query) {
   await ctx.reply("🎬 در حال جستجو در فیلم‌ها...");
@@ -682,6 +849,14 @@ bot.on("message", async (ctx) => {
       const input = ctx.message.text.trim();
       if (!input) return ctx.reply("لطفا نام فیلم یا سریال را ارسال کنید.");
 
+      // راهنما
+      if (input.startsWith('/help') || input === 'help' || input === 'راهنما') {
+        const helpMessage = `🤖 <b>راهنمای استفاده از ربات</b>\n\n🔍 <b>جستجو:</b>\n• نام فیلم یا سریال بنویس\n• /movie نام فیلم (فقط فیلم)\n• /tv نام سریال (فقط سریال)\n\n🎥 <b>دانلود تریلر:</b>\n• بعد از جستجو، روی پلتفرم کلیک کن\n• دکمه "انتخاب کیفیت" رو بزن\n• از @downloaditbot برای دانلود استفاده کن\n\n☁️ <b>آپلود فایل:</b>\n• هر فایلی (عکس، ویدیو، سند) بفرست\n• خودکار به گوگل درایو آپلود میشه\n\n💡 <b>نکات:</b>\n• از /movie یا /tv برای جستجوی دقیق‌تر استفاده کن\n• تریلرها از منابع مختلف جستجو میشن\n• ترجمه‌ها توسط هوش مصنوعی انجام میشن`;
+        
+        await ctx.reply(helpMessage, { parse_mode: "HTML" });
+        return;
+      }
+
       if (input.startsWith('/movie ')) {
         const query = input.replace('/movie ', '').trim();
         await searchAndShowMovies(ctx, query);
@@ -794,7 +969,6 @@ bot.on("message", async (ctx) => {
     }
   }
 });
-
 // Callback query handler
 bot.on("callback_query", async (ctx) => {
   try {
@@ -830,9 +1004,107 @@ bot.on("callback_query", async (ctx) => {
       return;
     }
     
+    // انتخاب پلتفرم تریلر
+    if (data.startsWith("select_")) {
+      const platform = data.replace("select_", "");
+      const allTrailers = ctx.session?.allTrailers;
+      
+      if (!allTrailers || !allTrailers[platform]) {
+        await ctx.answerCbQuery("❌ لینک تریلر موجود نیست");
+        return;
+      }
+
+      // ذخیره پلتفرم و لینک انتخاب شده
+      ctx.session.selectedPlatform = platform;
+      ctx.session.trailerUrl = allTrailers[platform];
+
+      const platformNames = {
+        youtube: "یوتیوب",
+        vimeo: "ویمیو", 
+        dailymotion: "دیلی موشن",
+        aparat: "آپارات"
+      };
+
+      await ctx.answerCbQuery(`${platformNames[platform]} انتخاب شد`);
+      
+      // نمایش انتخاب کیفیت بر اساس پلتفرم
+      if (platform === 'youtube' || platform === 'dailymotion') {
+        await ctx.reply(
+          `🎥 کیفیت مورد نظر برای ${platformNames[platform]} را انتخاب کنید:`,
+          Markup.inlineKeyboard([
+            [Markup.button.callback("360p", "quality_360")],
+            [Markup.button.callback("480p", "quality_480")],
+            [Markup.button.callback("720p", "quality_720")],
+            [Markup.button.callback("1080p", "quality_1080")],
+            [Markup.button.url("🎬 مشاهده مستقیم", allTrailers[platform])],
+            [Markup.button.callback("🔙 برگشت به لیست", "back_to_trailers")]
+          ])
+        );
+      } else {
+        // برای ویمیو و آپارات که کیفیت مشخص نداریم
+        const message = `🎥 <b>تریلر ${platformNames[platform]} آماده شد!</b>\n\n🔗 لینک: <code>${allTrailers[platform]}</code>\n\n💡 برای دانلود می‌تونی از ربات‌های دانلود استفاده کنی`;
+        
+        const downloadBots = {
+          vimeo: "https://t.me/vimeodownloadbot",
+          aparat: "https://t.me/downloaditbot"
+        };
+
+        await ctx.reply(message, {
+          parse_mode: "HTML",
+          reply_markup: Markup.inlineKeyboard([
+            [Markup.button.url(`🎬 مشاهده مستقیم`, allTrailers[platform])],
+            [Markup.button.url(`🤖 ربات دانلود`, downloadBots[platform] || "https://t.me/downloaditbot")],
+            [Markup.button.callback("📋 کپی لینک", "copy_link")],
+            [Markup.button.callback("🔙 برگشت به لیست", "back_to_trailers")]
+          ]).reply_markup
+        });
+      }
+    }
+
+    // برگشت به لیست تریلرها
+    if (data === "back_to_trailers") {
+      const allTrailers = ctx.session?.allTrailers;
+      if (!allTrailers) {
+        await ctx.answerCbQuery("❌ لیست تریلر موجود نیست");
+        return;
+      }
+
+      await ctx.answerCbQuery("برگشت به لیست تریلرها");
+      
+      const availableTrailers = Object.entries(allTrailers).filter(([platform, url]) => url);
+      let trailerMessage = "🎥 <b>تریلرهای موجود:</b>\n\n";
+      const buttons = [];
+      
+      availableTrailers.forEach(([platform, url]) => {
+        const platformEmojis = {
+          youtube: "📺 یوتیوب",
+          vimeo: "🎬 ویمیو", 
+          dailymotion: "📹 دیلی موشن",
+          aparat: "🇮🇷 آپارات"
+        };
+        
+        trailerMessage += `${platformEmojis[platform]}: ${url}\n\n`;
+        
+        buttons.push([
+          Markup.button.callback(`${platformEmojis[platform]} - انتخاب کیفیت`, `select_${platform}`),
+          Markup.button.url(`مشاهده مستقیم`, url)
+        ]);
+      });
+
+      await ctx.reply(trailerMessage, {
+        parse_mode: "HTML",
+        reply_markup: Markup.inlineKeyboard([
+          ...buttons,
+          [Markup.button.callback("📥 راهنمای دانلود", "download_help")]
+        ]).reply_markup
+      });
+    }
+
+    // انتخاب کیفیت
     if (data.startsWith("quality_")) {
       const quality = data.replace("quality_", "");
       const trailerUrl = ctx.session?.trailerUrl;
+      const platform = ctx.session?.selectedPlatform;
       
       if (!trailerUrl) {
         await ctx.answerCbQuery("❌ لینک تریلر موجود نیست");
@@ -850,64 +1122,21 @@ bot.on("callback_query", async (ctx) => {
       };
       
       const qualityUrl = trailerUrl + (qualityParams[quality] || '');
+      const platformName = platform === 'youtube' ? 'یوتیوب' : 'دیلی موشن';
       
-      const message = `🎥 <b>تریلر با کیفیت ${quality}p آماده شد!</b>\n\n💡 <i>روی دکمه زیر کلیک کن تا تریلر در یوتیوب باز بشه</i>\n\n🔗 لینک مستقیم: <code>${trailerUrl}</code>`;
+      const message = `🎥 <b>تریلر ${platformName} با کیفیت ${quality}p آماده شد!</b>\n\n🤖 <b>روش دانلود:</b>\n1️⃣ روی دکمه "📥 دانلود" کلیک کن\n2️⃣ لینک کپی میشه، برو به @downloaditbot\n3️⃣ لینک رو پیست کن و کیفیت ${quality}p رو انتخاب کن\n\n💡 <i>یا می‌تونی مستقیم ببینی</i>\n\n🔗 لینک: <code>${trailerUrl}</code>`;
       
       await ctx.reply(message, {
         parse_mode: "HTML",
         reply_markup: Markup.inlineKeyboard([
           [Markup.button.url(`🎬 مشاهده ${quality}p`, qualityUrl)],
-          [Markup.button.url("📱 باز کردن در اپ یوتیوب", trailerUrl.replace('https://www.youtube.com/watch?v=', 'youtube://'))],
-          [Markup.button.callback("🔄 انتخاب کیفیت دیگر", "back_to_quality")]
+          [Markup.button.callback(`📥 دانلود ${quality}p`, `download_${quality}`)],
+          [Markup.button.url("🤖 برو به @downloaditbot", "https://t.me/downloaditbot")],
+          [Markup.button.callback("🔄 انتخاب کیفیت دیگر", `select_${platform}`)]
         ]).reply_markup
       });
-      
-      // پاک کردن session برای صرفه‌جویی در حافظه
-      delete ctx.session.trailerUrl;
     }
-    
-    // اضافه کردن callback برای برگشت به انتخاب کیفیت
-    if (data === "back_to_quality") {
-      await ctx.answerCbQuery("انتخاب کیفیت");
-      await ctx.reply(
-        "🎥 کیفیت مورد نظر را انتخاب کنید:",
-        Markup.inlineKeyboard([
-          [Markup.button.callback("360p", "quality_360")],
-          [Markup.button.callback("480p", "quality_480")],
-          [Markup.button.callback("720p", "quality_720")],
-          [Markup.button.callback("1080p", "quality_1080")]
-        ])
-      );
-    }
-  } catch (err) {
-    console.error("Callback query error:", err);
-    await ctx.answerCbQuery("❌ خطا در پردازش درخواست");
-  }
-});
 
-// Error handling
-bot.catch((err, ctx) => {
-  console.error("Bot error:", err);
-  ctx.reply("❌ خطای غیرمنتظره رخ داد").catch(console.error);
-});
-
-// Launch bot
-const port = process.env.PORT || 3000;
-
-if (process.env.NODE_ENV === "production") {
-  bot.launch({
-    webhook: {
-      domain: process.env.RENDER_EXTERNAL_URL,
-      port: port,
-    },
-  });
-  console.log(`🤖 Bot started with webhook on ${process.env.RENDER_EXTERNAL_URL}`);
-} else {
-  bot.launch();
-  console.log("🤖 Bot started in polling mode");
-}
-
-process.once("SIGINT", () => bot.stop("SIGINT"));
-process.once("SIGTERM", () => bot.stop("SIGTERM"));
-
-console.log("🚀 Telegram Movie Bot is running...");
+    // دانلود تریلر
+    if (data.startsWith("download_")) {
+      const quality = data.replace
