@@ -5,18 +5,17 @@ const fs = require("fs");
 const axios = require("axios");
 const path = require("path");
 const gTranslate = require("@iamtraction/google-translate");
+const AdmZip = require("adm-zip");
 
 const bot = new Telegraf(process.env.BOT_TOKEN);
 const MY_TELEGRAM_ID = parseInt(process.env.MY_TELEGRAM_ID);
 const TMDB_KEY = process.env.TMDB_API_KEY;
 const TMDB_BASE = "https://api.themoviedb.org/3";
 
-// OpenSubtitles (Persian subtitles)
-const OPENSUBTITLES_API_KEY = process.env.OPENSUBTITLES_API_KEY;
-const OPENSUBTITLES_USERNAME = process.env.OPENSUBTITLES_USERNAME;
-const OPENSUBTITLES_PASSWORD = process.env.OPENSUBTITLES_PASSWORD;
-const OPENSUBTITLES_BASE = "https://api.opensubtitles.com/api/v1";
-let osToken = null; // cached login token
+// SubDL (Persian subtitles)
+const SUBDL_API_KEY = process.env.SUBDL_API_KEY;
+const SUBDL_API_BASE = "https://api.subdl.com/api/v1";
+const SUBDL_DOWNLOAD_BASE = "https://dl.subdl.com";
 
 // Google Drive setup
 const credentials = JSON.parse(process.env.GOOGLE_CREDENTIALS);
@@ -118,79 +117,41 @@ const searchTrailers = async (details) => {
   return trailers;
 };
 
-// Persian subtitle search (OpenSubtitles)
+// Persian subtitle search (SubDL)
 async function searchPersianSubtitles(imdbId) {
-  if (!OPENSUBTITLES_API_KEY || !imdbId) return [];
+  if (!SUBDL_API_KEY || !imdbId) return [];
 
   try {
-    const res = await axios.get(`${OPENSUBTITLES_BASE}/subtitles`, {
-      params: { imdb_id: imdbId.replace("tt", ""), languages: "fa" },
-      headers: {
-        "Api-Key": OPENSUBTITLES_API_KEY,
-        "User-Agent": "MovieBot v1.0"
-      }
+    const res = await axios.get(`${SUBDL_API_BASE}/subtitles`, {
+      params: { api_key: SUBDL_API_KEY, imdb_id: imdbId, languages: "FA", type: "movie" }
     });
 
-    return (res.data?.data || []).slice(0, 8).map(item => ({
-      fileId: item.attributes?.files?.[0]?.file_id,
-      release: item.attributes?.release || item.attributes?.feature_details?.title || "زیرنویس",
-      downloads: item.attributes?.download_count || 0
-    })).filter(s => s.fileId);
+    const results = res.data?.subtitles || [];
+    return results.slice(0, 8).map(item => ({
+      url: item.url,
+      release: item.release_name || item.name || "زیرنویس فارسی"
+    })).filter(s => s.url);
   } catch (err) {
-    console.error("OpenSubtitles search error:", err.message);
+    console.error("SubDL search error:", err.response?.status, err.response?.data || err.message);
     return [];
   }
 }
 
-// Log in to OpenSubtitles to get a download token (required by /download)
-async function getOpenSubtitlesToken() {
-  if (osToken) return osToken;
-  if (!OPENSUBTITLES_USERNAME || !OPENSUBTITLES_PASSWORD) {
-    console.error("OpenSubtitles login skipped: missing USERNAME/PASSWORD env vars");
-    return null;
-  }
-
+// Download the subtitle zip from SubDL and extract the .srt file inside it
+async function downloadSubtitleFile(relativeUrl) {
   try {
-    const res = await axios.post(`${OPENSUBTITLES_BASE}/login`,
-      { username: OPENSUBTITLES_USERNAME, password: OPENSUBTITLES_PASSWORD },
-      { headers: {
-          "Api-Key": OPENSUBTITLES_API_KEY,
-          "User-Agent": "MovieBot v1.0",
-          "Content-Type": "application/json"
-        }
-      });
-    osToken = res.data?.token || null;
-    console.log("OpenSubtitles login status:", osToken ? "success" : "no token in response", res.data);
-    return osToken;
-  } catch (err) {
-    console.error("OpenSubtitles login error:", err.response?.status, JSON.stringify(err.response?.data) || err.message);
-    return null;
-  }
-}
+    const zipRes = await axios.get(`${SUBDL_DOWNLOAD_BASE}${relativeUrl}`, {
+      responseType: "arraybuffer"
+    });
 
-// Get a real download link for a subtitle file (consumes daily quota)
-async function getSubtitleDownloadLink(fileId, retry = true) {
-  const token = await getOpenSubtitlesToken();
+    const zip = new AdmZip(Buffer.from(zipRes.data));
+    const entry = zip.getEntries().find(e => e.entryName.toLowerCase().endsWith(".srt"))
+      || zip.getEntries()[0];
 
-  try {
-    const res = await axios.post(`${OPENSUBTITLES_BASE}/download`,
-      { file_id: fileId },
-      { headers: {
-          "Api-Key": OPENSUBTITLES_API_KEY,
-          "User-Agent": "MovieBot v1.0",
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {})
-        }
-      });
-    console.log("OpenSubtitles download response:", JSON.stringify(res.data));
-    return res.data?.link || null;
+    if (!entry) return null;
+    return { buffer: entry.getData(), filename: entry.entryName };
   } catch (err) {
-    console.error("OpenSubtitles download error:", err.response?.status, JSON.stringify(err.response?.data) || err.message);
-    // Token likely expired/invalid - clear cache and retry once
-    if (retry && (err.response?.status === 401 || err.response?.status === 403)) {
-      osToken = null;
-      return getSubtitleDownloadLink(fileId, false);
-    }
+    console.error("SubDL download/extract error:", err.response?.status || err.message);
     return null;
   }
 }
@@ -271,7 +232,7 @@ ${runtime}
   // Persian subtitles (movies only)
   if (isMovie) {
     const imdbId = details.external_ids?.imdb_id;
-    if (imdbId && OPENSUBTITLES_API_KEY) {
+    if (imdbId && SUBDL_API_KEY) {
       const subtitles = await searchPersianSubtitles(imdbId);
       if (subtitles.length > 0) {
         ctx.session.persianSubtitles = subtitles;
@@ -644,20 +605,19 @@ bot.on("callback_query", async (ctx) => {
         await ctx.answerCbQuery("❌ زیرنویس موجود نیست");
       } else {
         await ctx.answerCbQuery("در حال آماده‌سازی...");
-        const link = await getSubtitleDownloadLink(chosen.fileId);
+        const file = await downloadSubtitleFile(chosen.url);
 
-        if (!link) {
-          await ctx.reply("❌ خطا در دریافت لینک زیرنویس. لطفاً لاگ سرور رو چک کن (خط OpenSubtitles login/download error) تا علت دقیق مشخص بشه.");
+        if (!file) {
+          await ctx.reply("❌ خطا در دانلود زیرنویس. چند لحظه دیگه دوباره امتحان کن.");
         } else {
           try {
-            const subRes = await axios.get(link, { responseType: "arraybuffer" });
             await ctx.replyWithDocument(
-              { source: Buffer.from(subRes.data), filename: `${chosen.release}.srt` },
+              { source: file.buffer, filename: file.filename || `${chosen.release}.srt` },
               { caption: `📝 ${escapeHTML(chosen.release)}` }
             );
           } catch (err) {
             console.error("Subtitle send error:", err.message);
-            await ctx.reply(`❌ خطا در ارسال فایل. لینک مستقیم:\n${link}`);
+            await ctx.reply("❌ خطا در ارسال فایل زیرنویس.");
           }
         }
       }
