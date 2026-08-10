@@ -13,7 +13,10 @@ const TMDB_BASE = "https://api.themoviedb.org/3";
 
 // OpenSubtitles (Persian subtitles)
 const OPENSUBTITLES_API_KEY = process.env.OPENSUBTITLES_API_KEY;
+const OPENSUBTITLES_USERNAME = process.env.OPENSUBTITLES_USERNAME;
+const OPENSUBTITLES_PASSWORD = process.env.OPENSUBTITLES_PASSWORD;
 const OPENSUBTITLES_BASE = "https://api.opensubtitles.com/api/v1";
+let osToken = null; // cached login token
 
 // Google Drive setup
 const credentials = JSON.parse(process.env.GOOGLE_CREDENTIALS);
@@ -139,20 +142,50 @@ async function searchPersianSubtitles(imdbId) {
   }
 }
 
-// Get a real download link for a subtitle file (consumes daily quota)
-async function getSubtitleDownloadLink(fileId) {
+// Log in to OpenSubtitles to get a download token (required by /download)
+async function getOpenSubtitlesToken() {
+  if (osToken) return osToken;
+  if (!OPENSUBTITLES_USERNAME || !OPENSUBTITLES_PASSWORD) return null;
+
   try {
-    const res = await axios.post(`${OPENSUBTITLES_BASE}/download`,
-      { file_id: fileId },
+    const res = await axios.post(`${OPENSUBTITLES_BASE}/login`,
+      { username: OPENSUBTITLES_USERNAME, password: OPENSUBTITLES_PASSWORD },
       { headers: {
           "Api-Key": OPENSUBTITLES_API_KEY,
           "User-Agent": "MovieBot v1.0",
           "Content-Type": "application/json"
         }
       });
+    osToken = res.data?.token || null;
+    return osToken;
+  } catch (err) {
+    console.error("OpenSubtitles login error:", err.message);
+    return null;
+  }
+}
+
+// Get a real download link for a subtitle file (consumes daily quota)
+async function getSubtitleDownloadLink(fileId, retry = true) {
+  const token = await getOpenSubtitlesToken();
+
+  try {
+    const res = await axios.post(`${OPENSUBTITLES_BASE}/download`,
+      { file_id: fileId },
+      { headers: {
+          "Api-Key": OPENSUBTITLES_API_KEY,
+          "User-Agent": "MovieBot v1.0",
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        }
+      });
     return res.data?.link || null;
   } catch (err) {
-    console.error("OpenSubtitles download error:", err.message);
+    // Token likely expired/invalid - clear cache and retry once
+    if (retry && (err.response?.status === 401 || err.response?.status === 403)) {
+      osToken = null;
+      return getSubtitleDownloadLink(fileId, false);
+    }
+    console.error("OpenSubtitles download error:", err.response?.data || err.message);
     return null;
   }
 }
