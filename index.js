@@ -11,6 +11,10 @@ const MY_TELEGRAM_ID = parseInt(process.env.MY_TELEGRAM_ID);
 const TMDB_KEY = process.env.TMDB_API_KEY;
 const TMDB_BASE = "https://api.themoviedb.org/3";
 
+// OpenSubtitles (Persian subtitles)
+const OPENSUBTITLES_API_KEY = process.env.OPENSUBTITLES_API_KEY;
+const OPENSUBTITLES_BASE = "https://api.opensubtitles.com/api/v1";
+
 // Google Drive setup
 const credentials = JSON.parse(process.env.GOOGLE_CREDENTIALS);
 const token = JSON.parse(process.env.GOOGLE_TOKEN);
@@ -75,7 +79,7 @@ const tmdbRequest = async (endpoint, params = {}) => {
 
 const searchMovie = (query) => tmdbRequest('/search/movie', { query });
 const searchTVSeries = (query) => tmdbRequest('/search/tv', { query });
-const getMovieDetails = (id) => tmdbRequest(`/movie/${id}`, { append_to_response: "videos,similar,reviews" });
+const getMovieDetails = (id) => tmdbRequest(`/movie/${id}`, { append_to_response: "videos,similar,reviews,external_ids" });
 const getTVSeriesDetails = (id) => tmdbRequest(`/tv/${id}`, { append_to_response: "videos,similar,reviews,credits" });
 
 // NEW: Trending functions
@@ -110,6 +114,48 @@ const searchTrailers = async (details) => {
 
   return trailers;
 };
+
+// Persian subtitle search (OpenSubtitles)
+async function searchPersianSubtitles(imdbId) {
+  if (!OPENSUBTITLES_API_KEY || !imdbId) return [];
+
+  try {
+    const res = await axios.get(`${OPENSUBTITLES_BASE}/subtitles`, {
+      params: { imdb_id: imdbId.replace("tt", ""), languages: "fa" },
+      headers: {
+        "Api-Key": OPENSUBTITLES_API_KEY,
+        "User-Agent": "MovieBot v1.0"
+      }
+    });
+
+    return (res.data?.data || []).slice(0, 8).map(item => ({
+      fileId: item.attributes?.files?.[0]?.file_id,
+      release: item.attributes?.release || item.attributes?.feature_details?.title || "زیرنویس",
+      downloads: item.attributes?.download_count || 0
+    })).filter(s => s.fileId);
+  } catch (err) {
+    console.error("OpenSubtitles search error:", err.message);
+    return [];
+  }
+}
+
+// Get a real download link for a subtitle file (consumes daily quota)
+async function getSubtitleDownloadLink(fileId) {
+  try {
+    const res = await axios.post(`${OPENSUBTITLES_BASE}/download`,
+      { file_id: fileId },
+      { headers: {
+          "Api-Key": OPENSUBTITLES_API_KEY,
+          "User-Agent": "MovieBot v1.0",
+          "Content-Type": "application/json"
+        }
+      });
+    return res.data?.link || null;
+  } catch (err) {
+    console.error("OpenSubtitles download error:", err.message);
+    return null;
+  }
+}
 
 // Display functions (optimized)
 async function showContentDetails(ctx, details, isMovie = true) {
@@ -182,6 +228,26 @@ ${runtime}
     });
   } else {
     await ctx.reply("🚫 متاسفانه تریلری پیدا نشد.");
+  }
+
+  // Persian subtitles (movies only)
+  if (isMovie) {
+    const imdbId = details.external_ids?.imdb_id;
+    if (imdbId && OPENSUBTITLES_API_KEY) {
+      const subtitles = await searchPersianSubtitles(imdbId);
+      if (subtitles.length > 0) {
+        ctx.session.persianSubtitles = subtitles;
+        const subButtons = subtitles.map((sub, i) => [
+          Markup.button.callback(`📝 ${truncateText(sub.release, 40)}`, `sub_${i}`)
+        ]);
+        await ctx.reply("📝 <b>زیرنویس فارسی موجود:</b>\nیکی را برای دانلود انتخاب کن 👇", {
+          parse_mode: "HTML",
+          reply_markup: Markup.inlineKeyboard(subButtons).reply_markup
+        });
+      } else {
+        await ctx.reply("🚫 زیرنویس فارسی برای این فیلم پیدا نشد.");
+      }
+    }
   }
 }
 
@@ -530,6 +596,35 @@ bot.on("callback_query", async (ctx) => {
       }
     }
     
+    // Persian subtitle download
+    else if (data.startsWith("sub_")) {
+      const index = parseInt(data.replace("sub_", ""));
+      const subtitles = ctx.session?.persianSubtitles;
+      const chosen = subtitles?.[index];
+
+      if (!chosen) {
+        await ctx.answerCbQuery("❌ زیرنویس موجود نیست");
+      } else {
+        await ctx.answerCbQuery("در حال آماده‌سازی...");
+        const link = await getSubtitleDownloadLink(chosen.fileId);
+
+        if (!link) {
+          await ctx.reply("❌ خطا در دریافت لینک زیرنویس. شاید سهمیه‌ی روزانه تموم شده.");
+        } else {
+          try {
+            const subRes = await axios.get(link, { responseType: "arraybuffer" });
+            await ctx.replyWithDocument(
+              { source: Buffer.from(subRes.data), filename: `${chosen.release}.srt` },
+              { caption: `📝 ${escapeHTML(chosen.release)}` }
+            );
+          } catch (err) {
+            console.error("Subtitle send error:", err.message);
+            await ctx.reply(`❌ خطا در ارسال فایل. لینک مستقیم:\n${link}`);
+          }
+        }
+      }
+    }
+
     else {
       await ctx.answerCbQuery();
     }
