@@ -145,7 +145,10 @@ async function searchPersianSubtitles(imdbId) {
 // Log in to OpenSubtitles to get a download token (required by /download)
 async function getOpenSubtitlesToken() {
   if (osToken) return osToken;
-  if (!OPENSUBTITLES_USERNAME || !OPENSUBTITLES_PASSWORD) return null;
+  if (!OPENSUBTITLES_USERNAME || !OPENSUBTITLES_PASSWORD) {
+    console.error("OpenSubtitles login skipped: missing USERNAME/PASSWORD env vars");
+    return null;
+  }
 
   try {
     const res = await axios.post(`${OPENSUBTITLES_BASE}/login`,
@@ -157,9 +160,10 @@ async function getOpenSubtitlesToken() {
         }
       });
     osToken = res.data?.token || null;
+    console.log("OpenSubtitles login status:", osToken ? "success" : "no token in response", res.data);
     return osToken;
   } catch (err) {
-    console.error("OpenSubtitles login error:", err.message);
+    console.error("OpenSubtitles login error:", err.response?.status, JSON.stringify(err.response?.data) || err.message);
     return null;
   }
 }
@@ -178,14 +182,15 @@ async function getSubtitleDownloadLink(fileId, retry = true) {
           ...(token ? { Authorization: `Bearer ${token}` } : {})
         }
       });
+    console.log("OpenSubtitles download response:", JSON.stringify(res.data));
     return res.data?.link || null;
   } catch (err) {
+    console.error("OpenSubtitles download error:", err.response?.status, JSON.stringify(err.response?.data) || err.message);
     // Token likely expired/invalid - clear cache and retry once
     if (retry && (err.response?.status === 401 || err.response?.status === 403)) {
       osToken = null;
       return getSubtitleDownloadLink(fileId, false);
     }
-    console.error("OpenSubtitles download error:", err.response?.data || err.message);
     return null;
   }
 }
@@ -642,7 +647,7 @@ bot.on("callback_query", async (ctx) => {
         const link = await getSubtitleDownloadLink(chosen.fileId);
 
         if (!link) {
-          await ctx.reply("❌ خطا در دریافت لینک زیرنویس. شاید سهمیه‌ی روزانه تموم شده.");
+          await ctx.reply("❌ خطا در دریافت لینک زیرنویس. لطفاً لاگ سرور رو چک کن (خط OpenSubtitles login/download error) تا علت دقیق مشخص بشه.");
         } else {
           try {
             const subRes = await axios.get(link, { responseType: "arraybuffer" });
