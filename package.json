@@ -6,7 +6,7 @@
     "start": "node index.js"
   },
   "dependencies": {
-    "adm-zip",
+    "adm-zip": "^0.5.10",
     "axios": "^1.4.0",
     "googleapis": "^154.1.0",
     "telegraf": "^4.16.3",
