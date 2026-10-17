@@ -80,7 +80,7 @@ function buildTranslationMethods(targetLang) {
       name: "groq",
       key: process.env.GROQ_API_KEY,
       url: "https://api.groq.com/openai/v1/chat/completions",
-      model: process.env.GROQ_MODEL || "llama-3.3-70b-versatile"
+      model: process.env.GROQ_MODEL || "openai/gpt-oss-120b"
     },
     {
       name: "cerebras",
@@ -207,7 +207,10 @@ async function translateText(text, targetLang = "fa") {
   for (const method of methods) {
     try {
       const result = await method.run(text);
-      if (result && result.trim() && result !== text) return result;
+      if (result && result.trim() && result !== text) {
+        console.log(`Translation OK via ${method.name}`);
+        return result;
+      }
     } catch (err) {
       console.error(`Translation failed (${method.name}), trying next...`, err.response?.status || err.message);
     }
