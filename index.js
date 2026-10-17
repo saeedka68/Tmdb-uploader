@@ -12,6 +12,9 @@ const MY_TELEGRAM_ID = parseInt(process.env.MY_TELEGRAM_ID);
 const TMDB_KEY = process.env.TMDB_API_KEY;
 const TMDB_BASE = "https://api.themoviedb.org/3";
 
+// OMDb (IMDb / Rotten Tomatoes / Metacritic ratings) - optional
+const OMDB_API_KEY = process.env.OMDB_API_KEY;
+
 // SubDL (Persian subtitles)
 const SUBDL_API_KEY = process.env.SUBDL_API_KEY;
 const SUBDL_API_BASE = "https://api.subdl.com/api/v1";
@@ -40,33 +43,125 @@ const escapeHTML = (text) => text ? text.toString()
 const truncateText = (text, maxLength = 700) => 
   !text || text.length <= maxLength ? text : text.slice(0, maxLength) + "...";
 
-// Enhanced translation with fallback
-async function translateText(text, targetLang = 'fa') {
-  if (!text?.length || text.length > 5000) return text?.substring?.(0, 5000) + '...' || text;
-  
-  const methods = [
-    () => axios.post('https://translation.googleapis.com/language/translate/v2', 
-      { q: text, target: targetLang, source: 'en' }, 
-      { params: { key: process.env.GOOGLE_TRANSLATE_API_KEY } })
-      .then(res => res.data.data.translations[0].translatedText),
-    
-    () => axios.get('https://api.mymemory.translated.net/get', {
-      params: { q: text, langpair: `en|${targetLang}`, de: process.env.MY_EMAIL || 'user@example.com' }
-    }).then(res => res.data.responseStatus === 200 ? res.data.responseData.translatedText : null),
-    
-    () => gTranslate(text, { to: targetLang }).then(res => res.text)
-  ];
+// ---------- Translation (multiple free services with fallback) ----------
+
+const TRANSLATE_TIMEOUT = 8000;
+
+// Microsoft Edge Translator (no API key) - token is cached
+let edgeToken = null;
+let edgeTokenTime = 0;
+async function getEdgeToken() {
+  // token is valid ~10 minutes, refresh every 8
+  if (edgeToken && Date.now() - edgeTokenTime < 8 * 60 * 1000) return edgeToken;
+  const res = await axios.get("https://edge.microsoft.com/translate/auth", {
+    timeout: TRANSLATE_TIMEOUT,
+    headers: { "User-Agent": "Mozilla/5.0" },
+    responseType: "text"
+  });
+  edgeToken = String(res.data).trim();
+  edgeTokenTime = Date.now();
+  return edgeToken;
+}
+
+const LINGVA_INSTANCES = [
+  "https://lingva.ml",
+  "https://lingva.lunar.icu",
+  "https://translate.plausibility.cloud"
+];
+
+function buildTranslationMethods(targetLang) {
+  const methods = [];
+
+  // 1) Google gtx (unofficial, no key)
+  methods.push({
+    name: "google-gtx",
+    run: (text) => axios.get("https://translate.googleapis.com/translate_a/single", {
+      params: { client: "gtx", sl: "en", tl: targetLang, dt: "t", q: text },
+      timeout: TRANSLATE_TIMEOUT,
+      headers: { "User-Agent": "Mozilla/5.0" }
+    }).then(res => (res.data?.[0] || []).map(part => part[0]).join(""))
+  });
+
+  // 2) Microsoft Edge Translator (no key)
+  methods.push({
+    name: "edge-translator",
+    run: async (text) => {
+      const jwt = await getEdgeToken();
+      const res = await axios.post(
+        "https://api-edge.cognitive.microsofttranslator.com/translate",
+        [{ Text: text }],
+        {
+          params: { from: "en", to: targetLang, "api-version": "3.0", includeSentenceLength: true },
+          headers: {
+            Authorization: `Bearer ${jwt}`,
+            "Content-Type": "application/json",
+            "User-Agent": "Mozilla/5.0"
+          },
+          timeout: TRANSLATE_TIMEOUT
+        }
+      );
+      return res.data?.[0]?.translations?.[0]?.text;
+    }
+  });
+
+  // 3) Lingva Translate (public instances, no key)
+  LINGVA_INSTANCES.forEach((base) => {
+    methods.push({
+      name: `lingva(${base.replace("https://", "")})`,
+      run: (text) => axios.get(`${base}/api/v1/en/${targetLang}/${encodeURIComponent(text)}`, {
+        timeout: TRANSLATE_TIMEOUT
+      }).then(res => res.data?.translation)
+    });
+  });
+
+  // 4) Official Google Cloud Translation (only if key is set)
+  if (process.env.GOOGLE_TRANSLATE_API_KEY) {
+    methods.push({
+      name: "google-official",
+      run: (text) => axios.post(
+        "https://translation.googleapis.com/language/translate/v2",
+        { q: text, target: targetLang, source: "en" },
+        { params: { key: process.env.GOOGLE_TRANSLATE_API_KEY }, timeout: TRANSLATE_TIMEOUT }
+      ).then(res => res.data.data.translations[0].translatedText)
+    });
+  }
+
+  // 5) MyMemory
+  methods.push({
+    name: "mymemory",
+    run: (text) => axios.get("https://api.mymemory.translated.net/get", {
+      params: { q: text.slice(0, 500), langpair: `en|${targetLang}`, de: process.env.MY_EMAIL || "user@example.com" },
+      timeout: TRANSLATE_TIMEOUT
+    }).then(res => res.data.responseStatus === 200 ? res.data.responseData.translatedText : null)
+  });
+
+  // 6) @iamtraction/google-translate library
+  methods.push({
+    name: "google-lib",
+    run: (text) => gTranslate(text, { to: targetLang }).then(res => res.text)
+  });
+
+  return methods;
+}
+
+async function translateText(text, targetLang = "fa") {
+  if (!text?.length) return text;
+  if (text.length > 5000) text = text.substring(0, 5000) + "...";
+
+  const methods = buildTranslationMethods(targetLang);
 
   for (const method of methods) {
     try {
-      const result = await method();
-      if (result && result !== text) return result;
-    } catch (err) { console.error('Translation failed, trying next...', err.message); }
+      const result = await method.run(text);
+      if (result && result.trim() && result !== text) return result;
+    } catch (err) {
+      console.error(`Translation failed (${method.name}), trying next...`, err.response?.status || err.message);
+    }
   }
   return text;
 }
 
-// TMDB API calls (optimized)
+// ---------- TMDB API calls ----------
 const tmdbRequest = async (endpoint, params = {}) => {
   try {
     const res = await axios.get(`${TMDB_BASE}${endpoint}`, {
@@ -81,16 +176,42 @@ const tmdbRequest = async (endpoint, params = {}) => {
 
 const searchMovie = (query) => tmdbRequest('/search/movie', { query });
 const searchTVSeries = (query) => tmdbRequest('/search/tv', { query });
-const getMovieDetails = (id) => tmdbRequest(`/movie/${id}`, { append_to_response: "videos,similar,reviews,external_ids" });
-const getTVSeriesDetails = (id) => tmdbRequest(`/tv/${id}`, { append_to_response: "videos,similar,reviews,credits" });
+const getMovieDetails = (id) => tmdbRequest(`/movie/${id}`, { append_to_response: "videos,similar,reviews,external_ids,credits" });
+const getTVSeriesDetails = (id) => tmdbRequest(`/tv/${id}`, { append_to_response: "videos,similar,reviews,credits,external_ids" });
+const getPersonDetails = (id) => tmdbRequest(`/person/${id}`, { append_to_response: "combined_credits" });
 
-// NEW: Trending functions
+// Trending / popular / cinema
 const getTrendingMovies = (timeWindow = 'week') => tmdbRequest(`/trending/movie/${timeWindow}`);
 const getTrendingTV = (timeWindow = 'week') => tmdbRequest(`/trending/tv/${timeWindow}`);
 const getPopularMovies = () => tmdbRequest('/movie/popular');
 const getPopularTV = () => tmdbRequest('/tv/popular');
 const getTopRatedMovies = () => tmdbRequest('/movie/top_rated');
 const getTopRatedTV = () => tmdbRequest('/tv/top_rated');
+const getNowPlayingMovies = () => tmdbRequest('/movie/now_playing');
+const getUpcomingMovies = () => tmdbRequest('/movie/upcoming');
+
+// ---------- OMDb ratings (IMDb / Rotten Tomatoes / Metacritic) ----------
+async function getOmdbRatings(imdbId) {
+  if (!OMDB_API_KEY || !imdbId) return null;
+  try {
+    const res = await axios.get("https://www.omdbapi.com/", {
+      params: { apikey: OMDB_API_KEY, i: imdbId },
+      timeout: 8000
+    });
+    const d = res.data;
+    if (!d || d.Response === "False") return null;
+
+    const rt = d.Ratings?.find(r => r.Source === "Rotten Tomatoes")?.Value || null;
+    const imdb = d.imdbRating && d.imdbRating !== "N/A" ? d.imdbRating : null;
+    const meta = d.Metascore && d.Metascore !== "N/A" ? d.Metascore : null;
+
+    if (!imdb && !rt && !meta) return null;
+    return { imdb, rt, meta };
+  } catch (err) {
+    console.error("OMDb error:", err.response?.status || err.message);
+    return null;
+  }
+}
 
 // Trailer search functions (simplified)
 const searchTrailers = async (details) => {
@@ -156,7 +277,36 @@ async function downloadSubtitleFile(relativeUrl) {
   }
 }
 
-// Display functions (optimized)
+// ---------- Display functions ----------
+
+// Build the cast/crew buttons (director or creator + top 5 actors)
+function buildPeopleButtons(details, isMovie) {
+  const people = [];
+  const seen = new Set();
+  const add = (p, icon) => {
+    if (!p?.id || !p?.name || seen.has(p.id)) return;
+    seen.add(p.id);
+    people.push({ id: p.id, name: p.name, icon });
+  };
+
+  if (isMovie) {
+    (details.credits?.crew || []).filter(c => c.job === "Director").slice(0, 2).forEach(d => add(d, "🎬"));
+  } else {
+    (details.created_by || []).slice(0, 2).forEach(c => add(c, "✍️"));
+  }
+  (details.credits?.cast || []).slice(0, 5).forEach(a => add(a, "🎭"));
+
+  const rows = [];
+  for (let i = 0; i < people.length; i += 2) {
+    const row = [Markup.button.callback(`${people[i].icon} ${truncateText(people[i].name, 25)}`, `person_${people[i].id}`)];
+    if (people[i + 1]) {
+      row.push(Markup.button.callback(`${people[i + 1].icon} ${truncateText(people[i + 1].name, 25)}`, `person_${people[i + 1].id}`));
+    }
+    rows.push(row);
+  }
+  return rows;
+}
+
 async function showContentDetails(ctx, details, isMovie = true) {
   const title = details.title || details.name;
   const year = (details.release_date || details.first_air_date)?.slice(0, 4) || "نامشخص";
@@ -168,8 +318,20 @@ async function showContentDetails(ctx, details, isMovie = true) {
     `⏱ زمان: ${details.runtime || "ناموجود"} دقیقه` :
     `📅 وضعیت: ${details.status || "نامشخص"}\n📡 شبکه: ${details.networks?.[0]?.name || "نامشخص"}\n🎬 فصل‌ها: ${details.number_of_seasons || "نامشخص"}`;
 
+  // External ratings (IMDb / Rotten Tomatoes / Metacritic)
+  const imdbId = details.external_ids?.imdb_id;
+  const omdb = await getOmdbRatings(imdbId);
+  let externalRatings = "";
+  if (omdb) {
+    const parts = [];
+    if (omdb.imdb) parts.push(`⭐ IMDb: ${omdb.imdb}`);
+    if (omdb.rt) parts.push(`🍅 RT: ${omdb.rt}`);
+    if (omdb.meta) parts.push(`Ⓜ️ Metacritic: ${omdb.meta}`);
+    externalRatings = `\n${parts.join("  |  ")}`;
+  }
+
   const caption = `${type} <b>${escapeHTML(title)}</b> (${year})
-⭐ امتیاز: ${rating}/10
+⭐ امتیاز TMDB: ${rating}/10${externalRatings}
 ${runtime}
 🏷 ژانر: ${escapeHTML(genres)}`;
 
@@ -181,17 +343,30 @@ ${runtime}
     await ctx.reply(caption, { parse_mode: "HTML" });
   }
 
+  // Cast & crew buttons
+  const peopleRows = buildPeopleButtons(details, isMovie);
+  if (peopleRows.length > 0) {
+    const label = isMovie ? "کارگردان و بازیگران" : "سازنده و بازیگران";
+    await ctx.reply(`👥 <b>${label}:</b>\nروی هر اسم بزن تا بقیه آثارش را ببینی 👇`, {
+      parse_mode: "HTML",
+      reply_markup: Markup.inlineKeyboard(peopleRows).reply_markup
+    });
+  }
+
   // Overview with translation
   if (details.overview?.trim()) {
     await ctx.reply(`📜 <b>خلاصه اصلی:</b>\n\n${escapeHTML(details.overview)}`, { parse_mode: "HTML" });
     
     try {
       const translated = await translateText(details.overview);
-      if (translated !== details.overview) {
+      if (translated && translated !== details.overview) {
         await ctx.reply(`📜 <b>خلاصه ترجمه شده:</b>\n\n${escapeHTML(translated)}`, { parse_mode: "HTML" });
+      } else {
+        await ctx.reply("⚠️ ترجمه در حال حاضر در دسترس نیست.");
       }
     } catch (err) {
       console.error("Translation error:", err);
+      await ctx.reply("⚠️ ترجمه در حال حاضر در دسترس نیست.");
     }
   }
 
@@ -231,7 +406,6 @@ ${runtime}
 
   // Persian subtitles (movies only)
   if (isMovie) {
-    const imdbId = details.external_ids?.imdb_id;
     if (imdbId && SUBDL_API_KEY) {
       const subtitles = await searchPersianSubtitles(imdbId);
       if (subtitles.length > 0) {
@@ -250,9 +424,98 @@ ${runtime}
   }
 }
 
-// NEW: Show trending content
+// ---------- Person (actor / director) page ----------
+const DEPARTMENTS_FA = {
+  Acting: "بازیگری",
+  Directing: "کارگردانی",
+  Writing: "نویسندگی",
+  Production: "تهیه‌کنندگی",
+  Sound: "صدا / موسیقی",
+  Camera: "فیلمبرداری",
+  Editing: "تدوین",
+  Art: "طراحی هنری"
+};
+
+function pickPersonCredits(person) {
+  const cast = person.combined_credits?.cast || [];
+  const crew = person.combined_credits?.crew || [];
+  const isDirector = person.known_for_department === "Directing";
+
+  // Skip talk shows / news and "Self" appearances
+  const isReal = (c) =>
+    (c.media_type === "movie" || c.media_type === "tv") &&
+    !(c.genre_ids || []).some(g => g === 10767 || g === 10763) &&
+    !/\b(self|himself|herself)\b/i.test(c.character || "");
+
+  const directed = crew.filter(c => c.job === "Director");
+  const primary = isDirector ? directed : cast;
+  const secondary = isDirector ? cast : directed;
+
+  let pool = primary.filter(isReal);
+  if (!pool.length) pool = secondary.filter(isReal);
+
+  const seen = new Set();
+  return pool
+    .filter(c => {
+      const key = `${c.media_type}_${c.id}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .sort((a, b) => (b.popularity || 0) - (a.popularity || 0))
+    .slice(0, 10);
+}
+
+async function showPersonDetails(ctx, personId) {
+  const person = await getPersonDetails(personId);
+  if (!person) return ctx.reply("❌ خطا در دریافت اطلاعات این شخص.");
+
+  const dept = DEPARTMENTS_FA[person.known_for_department] || person.known_for_department || "نامشخص";
+  let caption = `👤 <b>${escapeHTML(person.name)}</b>\n🎯 حرفه: ${escapeHTML(dept)}`;
+  if (person.birthday) caption += `\n🎂 تولد: ${escapeHTML(person.birthday)}`;
+  if (person.deathday) caption += `\n🕊 درگذشت: ${escapeHTML(person.deathday)}`;
+  if (person.place_of_birth) caption += `\n📍 ${escapeHTML(person.place_of_birth)}`;
+
+  if (person.profile_path) {
+    await ctx.replyWithPhoto(`https://image.tmdb.org/t/p/w500${person.profile_path}`, { caption, parse_mode: "HTML" });
+  } else {
+    await ctx.reply(caption, { parse_mode: "HTML" });
+  }
+
+  const credits = pickPersonCredits(person);
+  if (!credits.length) return ctx.reply("🚫 اثری برای این شخص پیدا نشد.");
+
+  let message = `🎞 <b>آثار مشهور ${escapeHTML(person.name)}:</b>\n\n`;
+  const buttons = [];
+
+  credits.forEach((item, i) => {
+    const isMovie = item.media_type === "movie";
+    const title = item.title || item.name;
+    const yr = (item.release_date || item.first_air_date || "").slice(0, 4) || "نامشخص";
+    const rate = item.vote_average ? item.vote_average.toFixed(1) : "N/A";
+    const role = item.character ? ` — نقش: ${escapeHTML(truncateText(item.character, 30))}` : "";
+
+    message += `${i + 1}. ${isMovie ? "🎬" : "📺"} <b>${escapeHTML(title)}</b> (${yr}) ⭐${rate}${role}\n`;
+
+    if (i % 2 === 0) {
+      const row = [Markup.button.callback(`${i + 1}`, `${item.media_type}_${item.id}`)];
+      const next = credits[i + 1];
+      if (next) row.push(Markup.button.callback(`${i + 2}`, `${next.media_type}_${next.id}`));
+      buttons.push(row);
+    }
+  });
+
+  buttons.push([Markup.button.callback("🔙 برگشت به منو اصلی", "main_menu")]);
+
+  await ctx.reply(message, {
+    parse_mode: "HTML",
+    reply_markup: Markup.inlineKeyboard(buttons).reply_markup
+  });
+}
+
+// Show trending content (timeWindow: 'week' | 'day')
 async function showTrendingContent(ctx, type, timeWindow) {
-  const timeText = timeWindow === 'week' ? 'هفتگی' : 'ماهیانه';
+  const timeText = timeWindow === 'week' ? 'هفتگی' : 'روزانه';
   const typeText = type === 'movie' ? 'فیلم' : 'سریال';
   const emoji = type === 'movie' ? '🎬' : '📺';
   
@@ -295,7 +558,7 @@ async function showTrendingContent(ctx, type, timeWindow) {
   });
 }
 
-// NEW: Main menu
+// Main menu
 async function showMainMenu(ctx) {
   const menuMessage = `🎭 <b>منوی اصلی ربات فیلم و سریال</b>\n\n🔍 برای جستجو نام فیلم/سریال را بنویس
 یا از دکمه‌های زیر استفاده کن:`;
@@ -303,12 +566,14 @@ async function showMainMenu(ctx) {
   const menuButtons = [
     [Markup.button.callback("🔥 ترند هفتگی فیلم‌ها", "trending_movie_week")],
     [Markup.button.callback("📺 ترند هفتگی سریال‌ها", "trending_tv_week")],
-    [Markup.button.callback("📊 ترند ماهیانه فیلم‌ها", "trending_movie_month")],
-    [Markup.button.callback("📈 ترند ماهیانه سریال‌ها", "trending_tv_month")],
+    [Markup.button.callback("📊 ترند روزانه فیلم‌ها", "trending_movie_day")],
+    [Markup.button.callback("📈 ترند روزانه سریال‌ها", "trending_tv_day")],
     [Markup.button.callback("⭐ محبوب‌ترین فیلم‌ها", "popular_movies")],
     [Markup.button.callback("🏆 برترین فیلم‌ها", "top_movies")],
     [Markup.button.callback("📺 محبوب‌ترین سریال‌ها", "popular_tv")],
     [Markup.button.callback("🥇 برترین سریال‌ها", "top_tv")],
+    [Markup.button.callback("🎟 در حال اکران", "now_playing")],
+    [Markup.button.callback("🗓 به‌زودی در سینماها", "upcoming")],
     [Markup.button.callback("❓ راهنما", "help")]
   ];
 
@@ -318,26 +583,28 @@ async function showMainMenu(ctx) {
   });
 }
 
-// Search functions (simplified)
-const showSelectionList = async (ctx, items, type) => {
+// Selection list (opts: { title, showDate, back })
+const showSelectionList = async (ctx, items, type, opts = {}) => {
   const emoji = type === 'movie' ? '🎬' : '📺';
   const typeText = type === 'movie' ? 'فیلم' : 'سریال';
+  const list = items.slice(0, 10);
   
-  let message = `${emoji} <b>چندین ${typeText} پیدا شد:</b>\n\n`;
+  let message = `${emoji} <b>${opts.title || `چندین ${typeText} پیدا شد:`}</b>\n\n`;
   const buttons = [];
 
-  items.slice(0, 10).forEach((item, i) => {
+  list.forEach((item, i) => {
     const title = item.title || item.name;
-    const year = (item.release_date || item.first_air_date)?.slice(0, 4) || "نامشخص";
+    const dateStr = item.release_date || item.first_air_date || "";
+    const when = opts.showDate ? (dateStr || "نامشخص") : (dateStr.slice(0, 4) || "نامشخص");
     const rating = item.vote_average?.toFixed(1) || "N/A";
     
-    message += `${i + 1}. <b>${escapeHTML(title)}</b> (${year}) ⭐${rating}\n`;
+    message += `${i + 1}. <b>${escapeHTML(title)}</b> (${when}) ⭐${rating}\n`;
     
     if (i % 2 === 0) {
-      if (i + 1 < items.length) {
+      if (i + 1 < list.length) {
         buttons.push([
           Markup.button.callback(`${i + 1}`, `${type}_${item.id}`),
-          Markup.button.callback(`${i + 2}`, `${type}_${items[i + 1].id}`)
+          Markup.button.callback(`${i + 2}`, `${type}_${list[i + 1].id}`)
         ]);
       } else {
         buttons.push([Markup.button.callback(`${i + 1}`, `${type}_${item.id}`)]);
@@ -345,13 +612,15 @@ const showSelectionList = async (ctx, items, type) => {
     }
   });
 
+  if (opts.back) buttons.push([Markup.button.callback("🔙 برگشت به منو اصلی", "main_menu")]);
+
   await ctx.reply(message, {
     parse_mode: "HTML",
     reply_markup: Markup.inlineKeyboard(buttons).reply_markup
   });
 };
 
-// File upload functions (optimized)
+// File upload functions
 const downloadWithProgress = (ctx, url, dest, msgId) => new Promise((resolve, reject) => {
   axios({ url, method: "GET", responseType: "stream", timeout: 300000 })
     .then(res => {
@@ -380,7 +649,7 @@ const downloadWithProgress = (ctx, url, dest, msgId) => new Promise((resolve, re
 bot.command(['start', 'menu'], showMainMenu);
 
 bot.command('help', async (ctx) => {
-  const helpMessage = `🤖 <b>راهنمای ربات</b>\n\n🔍 <b>جستجو:</b>\n• نام فیلم/سریال بنویس\n• /movie نام (فقط فیلم)\n• /tv نام (فقط سریال)\n\n🔥 <b>ترندها:</b>\n• /menu برای منوی اصلی\n• ترندهای هفتگی و ماهیانه\n• محبوب‌ترین و برترین محتوا\n\n🎥 <b>تریلر:</b>\n• انتخاب پلتفرم و کیفیت\n• دانلود با @downloaditbot\n\n☁️ <b>آپلود:</b>\n• هر فایلی بفرست\n• خودکار به گوگل درایو`;
+  const helpMessage = `🤖 <b>راهنمای ربات</b>\n\n🔍 <b>جستجو:</b>\n• نام فیلم/سریال بنویس\n• /movie نام (فقط فیلم)\n• /tv نام (فقط سریال)\n\n🔥 <b>ترندها:</b>\n• /menu برای منوی اصلی\n• ترندهای هفتگی و روزانه\n• محبوب‌ترین و برترین محتوا\n\n🎟 <b>سینما:</b>\n• در حال اکران و به‌زودی\n\n👥 <b>بازیگران:</b>\n• روی اسم بازیگر یا کارگردان بزن تا آثارش را ببینی\n\n🎥 <b>تریلر:</b>\n• انتخاب پلتفرم و کیفیت\n• دانلود با @downloaditbot\n\n☁️ <b>آپلود:</b>\n• هر فایلی بفرست\n• خودکار به گوگل درایو`;
   
   await ctx.reply(helpMessage, { parse_mode: "HTML" });
 });
@@ -534,18 +803,25 @@ bot.on("callback_query", async (ctx) => {
       const details = await getTVSeriesDetails(id);
       if (details) await showContentDetails(ctx, details, false);
     }
+
+    // Person (actor / director)
+    else if (data.startsWith("person_")) {
+      const id = data.replace("person_", "");
+      await ctx.answerCbQuery("در حال بارگذاری...");
+      await showPersonDetails(ctx, id);
+    }
     
     // Trending content
     else if (data === "trending_movie_week") {
       await ctx.answerCbQuery();
       await showTrendingContent(ctx, 'movie', 'week');
-    } else if (data === "trending_movie_month") {
+    } else if (data === "trending_movie_day") {
       await ctx.answerCbQuery();
       await showTrendingContent(ctx, 'movie', 'day');
     } else if (data === "trending_tv_week") {
       await ctx.answerCbQuery();
       await showTrendingContent(ctx, 'tv', 'week');
-    } else if (data === "trending_tv_month") {
+    } else if (data === "trending_tv_day") {
       await ctx.answerCbQuery();
       await showTrendingContent(ctx, 'tv', 'day');
     }
@@ -553,20 +829,40 @@ bot.on("callback_query", async (ctx) => {
     // Popular/Top content
     else if (data === "popular_movies") {
       await ctx.answerCbQuery();
-      const data = await getPopularMovies();
-      if (data?.results) await showSelectionList(ctx, data.results, 'movie');
+      const list = await getPopularMovies();
+      if (list?.results) await showSelectionList(ctx, list.results, 'movie', { title: "محبوب‌ترین فیلم‌ها:", back: true });
     } else if (data === "popular_tv") {
       await ctx.answerCbQuery();
-      const data = await getPopularTV();
-      if (data?.results) await showSelectionList(ctx, data.results, 'tv');
+      const list = await getPopularTV();
+      if (list?.results) await showSelectionList(ctx, list.results, 'tv', { title: "محبوب‌ترین سریال‌ها:", back: true });
     } else if (data === "top_movies") {
       await ctx.answerCbQuery();
-      const data = await getTopRatedMovies();
-      if (data?.results) await showSelectionList(ctx, data.results, 'movie');
+      const list = await getTopRatedMovies();
+      if (list?.results) await showSelectionList(ctx, list.results, 'movie', { title: "برترین فیلم‌ها:", back: true });
     } else if (data === "top_tv") {
       await ctx.answerCbQuery();
-      const data = await getTopRatedTV();
-      if (data?.results) await showSelectionList(ctx, data.results, 'tv');
+      const list = await getTopRatedTV();
+      if (list?.results) await showSelectionList(ctx, list.results, 'tv', { title: "برترین سریال‌ها:", back: true });
+    }
+
+    // Cinema
+    else if (data === "now_playing") {
+      await ctx.answerCbQuery();
+      const list = await getNowPlayingMovies();
+      if (list?.results?.length) {
+        await showSelectionList(ctx, list.results, 'movie', { title: "در حال اکران در سینماها:", showDate: true, back: true });
+      } else {
+        await ctx.reply("❌ خطا در دریافت لیست فیلم‌های در حال اکران.");
+      }
+    } else if (data === "upcoming") {
+      await ctx.answerCbQuery();
+      const list = await getUpcomingMovies();
+      if (list?.results?.length) {
+        const sorted = [...list.results].sort((a, b) => (a.release_date || "").localeCompare(b.release_date || ""));
+        await showSelectionList(ctx, sorted, 'movie', { title: "به‌زودی در سینماها:", showDate: true, back: true });
+      } else {
+        await ctx.reply("❌ خطا در دریافت لیست فیلم‌های به‌زودی.");
+      }
     }
     
     // Menu navigation
@@ -575,7 +871,10 @@ bot.on("callback_query", async (ctx) => {
       await showMainMenu(ctx);
     } else if (data === "help") {
       await ctx.answerCbQuery();
-      await ctx.reply(`🤖 <b>راهنمای کامل</b>\n\n🔍 جستجو با نوشتن نام\n🔥 ترندها از منو\n🎥 انتخاب کیفیت تریلر\n📥 دانلود با @downloaditbot\n☁️ آپلود خودکار فایل‌ها`, { parse_mode: "HTML" });
+      await ctx.reply(`🤖 <b>راهنمای کامل</b>\n\n🔍 جستجو با نوشتن نام\n🔥 ترندها از منو\n🎟 فیلم‌های در حال اکران و به‌زودی\n👥 کلیک روی اسم بازیگر برای دیدن آثارش\n🎥 انتخاب کیفیت تریلر\n📥 دانلود با @downloaditbot\n☁️ آپلود خودکار فایل‌ها`, { parse_mode: "HTML" });
+    } else if (data === "download_help") {
+      await ctx.answerCbQuery();
+      await ctx.reply("📥 <b>راهنمای دانلود تریلر:</b>\n\nلینک تریلر را کپی کن و برای @downloaditbot بفرست تا کیفیت‌های موجود را نشان بدهد.", { parse_mode: "HTML" });
     }
     
     // Trailer quality selection (simplified)
@@ -628,7 +927,7 @@ bot.on("callback_query", async (ctx) => {
     }
   } catch (err) {
     console.error("Callback error:", err);
-    await ctx.answerCbQuery("❌ خطا");
+    await ctx.answerCbQuery("❌ خطا").catch(() => {});
   }
 });
 
