@@ -244,6 +244,15 @@ const getTopRatedTV = () => tmdbRequest('/tv/top_rated');
 const getNowPlayingMovies = () => tmdbRequest('/movie/now_playing');
 const getUpcomingMovies = () => tmdbRequest('/movie/upcoming');
 
+// Same-genre recommendations: at least ONE of the genres ("|" = OR), highest rated first
+const discoverByGenres = (type, genreIds, page = 1) => tmdbRequest(`/discover/${type}`, {
+  with_genres: genreIds.join("|"),
+  sort_by: "vote_average.desc",
+  "vote_count.gte": 500,
+  include_adult: false,
+  page
+});
+
 // ---------- OMDb ratings (IMDb / Rotten Tomatoes / Metacritic) ----------
 async function getOmdbRatings(imdbId) {
   if (!OMDB_API_KEY || !imdbId) return null;
@@ -389,12 +398,21 @@ async function showContentDetails(ctx, details, isMovie = true) {
 ${runtime}
 🏷 ژانر: ${escapeHTML(genres)}`;
 
+  // "Same genre" button under the poster (up to the first 3 genres)
+  const genreIds = (details.genres || []).slice(0, 3).map(g => g.id).filter(Boolean);
+  const captionOptions = { caption, parse_mode: "HTML" };
+  if (genreIds.length) {
+    captionOptions.reply_markup = Markup.inlineKeyboard([[
+      Markup.button.callback("🎯 هم‌ژانرها", `gen_${isMovie ? "m" : "t"}_${genreIds.join("-")}_${details.id}_1`)
+    ]]).reply_markup;
+  }
+
   // Send poster with caption
   if (details.poster_path) {
     await ctx.replyWithPhoto(`https://image.tmdb.org/t/p/w500${details.poster_path}`, 
-      { caption, parse_mode: "HTML" });
+      captionOptions);
   } else {
-    await ctx.reply(caption, { parse_mode: "HTML" });
+    await ctx.reply(caption, captionOptions);
   }
 
   // Cast & crew buttons
@@ -476,6 +494,62 @@ ${runtime}
       }
     }
   }
+}
+
+// ---------- Same-genre recommendations ----------
+const GENRES_FA = {
+  28: "اکشن", 12: "ماجرایی", 16: "انیمیشن", 35: "کمدی", 80: "جنایی", 99: "مستند",
+  18: "درام", 10751: "خانوادگی", 14: "فانتزی", 36: "تاریخی", 27: "ترسناک", 10402: "موسیقی",
+  9648: "رازآلود", 10749: "عاشقانه", 878: "علمی‌تخیلی", 10770: "فیلم تلویزیونی",
+  53: "هیجانی", 10752: "جنگی", 37: "وسترن",
+  10759: "اکشن و ماجرایی", 10762: "کودکان", 10763: "اخبار", 10764: "واقعیت",
+  10765: "علمی‌تخیلی و فانتزی", 10766: "سریال روزانه", 10767: "گفتگو", 10768: "جنگ و سیاست"
+};
+
+// Each of our pages shows 10 items; a TMDB page has 20, so two of our pages share one TMDB page.
+async function showGenreRecommendations(ctx, shortType, genreIds, excludeId, page = 1) {
+  const type = shortType === "m" ? "movie" : "tv";
+  const typeText = type === "movie" ? "فیلم" : "سریال";
+
+  if (!genreIds.length) return ctx.reply("❌ ژانری برای جستجو پیدا نشد.");
+
+  const data = await discoverByGenres(type, genreIds, Math.ceil(page / 2));
+  if (!data?.results?.length) return ctx.reply("❌ خطا در دریافت پیشنهادها.");
+
+  const offset = ((page - 1) % 2) * 10;
+  const items = data.results
+    .slice(offset, offset + 10)
+    .filter(item => String(item.id) !== String(excludeId));
+  if (!items.length) return ctx.reply("🚫 مورد دیگری پیدا نشد.");
+
+  const genreNames = genreIds.map(id => GENRES_FA[id]).filter(Boolean).join(" | ");
+  let message = `🎯 <b>${typeText}های هم‌ژانر</b>${genreNames ? ` (${escapeHTML(genreNames)})` : ""}\n📄 صفحه ${page}\n\n`;
+  const buttons = [];
+
+  items.forEach((item, i) => {
+    const title = item.title || item.name;
+    const yr = (item.release_date || item.first_air_date || "").slice(0, 4) || "نامشخص";
+    const rate = item.vote_average ? item.vote_average.toFixed(1) : "N/A";
+
+    message += `${i + 1}. <b>${escapeHTML(title)}</b> (${yr}) ⭐${rate}\n`;
+
+    if (i % 2 === 0) {
+      const row = [Markup.button.callback(`${i + 1}`, `${type}_${item.id}`)];
+      if (items[i + 1]) row.push(Markup.button.callback(`${i + 2}`, `${type}_${items[i + 1].id}`));
+      buttons.push(row);
+    }
+  });
+
+  const hasMore = page < 10 && page * 10 < (data.total_results || 0);
+  if (hasMore) {
+    buttons.push([Markup.button.callback("➡️ بیشتر", `gen_${shortType}_${genreIds.join("-")}_${excludeId}_${page + 1}`)]);
+  }
+  buttons.push([Markup.button.callback("🔙 برگشت به منو اصلی", "main_menu")]);
+
+  await ctx.reply(message, {
+    parse_mode: "HTML",
+    reply_markup: Markup.inlineKeyboard(buttons).reply_markup
+  });
 }
 
 // ---------- Person (actor / director) page ----------
@@ -703,7 +777,7 @@ const downloadWithProgress = (ctx, url, dest, msgId) => new Promise((resolve, re
 bot.command(['start', 'menu'], showMainMenu);
 
 bot.command('help', async (ctx) => {
-  const helpMessage = `🤖 <b>راهنمای ربات</b>\n\n🔍 <b>جستجو:</b>\n• نام فیلم/سریال بنویس\n• /movie نام (فقط فیلم)\n• /tv نام (فقط سریال)\n\n🔥 <b>ترندها:</b>\n• /menu برای منوی اصلی\n• ترندهای هفتگی و روزانه\n• محبوب‌ترین و برترین محتوا\n\n🎟 <b>سینما:</b>\n• در حال اکران و به‌زودی\n\n👥 <b>بازیگران:</b>\n• روی اسم بازیگر یا کارگردان بزن تا آثارش را ببینی\n\n🎥 <b>تریلر:</b>\n• انتخاب پلتفرم و کیفیت\n• دانلود با @downloaditbot\n\n☁️ <b>آپلود:</b>\n• هر فایلی بفرست\n• خودکار به گوگل درایو`;
+  const helpMessage = `🤖 <b>راهنمای ربات</b>\n\n🔍 <b>جستجو:</b>\n• نام فیلم/سریال بنویس\n• /movie نام (فقط فیلم)\n• /tv نام (فقط سریال)\n\n🔥 <b>ترندها:</b>\n• /menu برای منوی اصلی\n• ترندهای هفتگی و روزانه\n• محبوب‌ترین و برترین محتوا\n\n🎟 <b>سینما:</b>\n• در حال اکران و به‌زودی\n\n👥 <b>بازیگران:</b>\n• روی اسم بازیگر یا کارگردان بزن تا آثارش را ببینی\n\n🎯 <b>هم‌ژانر:</b>\n• دکمه «هم‌ژانرها» زیر پوستر هر فیلم یا سریال\n\n🎥 <b>تریلر:</b>\n• انتخاب پلتفرم و کیفیت\n• دانلود با @downloaditbot\n\n☁️ <b>آپلود:</b>\n• هر فایلی بفرست\n• خودکار به گوگل درایو`;
   
   await ctx.reply(helpMessage, { parse_mode: "HTML" });
 });
@@ -865,6 +939,15 @@ bot.on("callback_query", async (ctx) => {
       await showPersonDetails(ctx, id);
     }
     
+    // Same-genre recommendations: gen_<m|t>_<genreIds joined by ->_<excludeId>_<page>
+    else if (data.startsWith("gen_")) {
+      const [, shortType, genreStr, excludeId, pageStr] = data.split("_");
+      const genreIds = (genreStr || "").split("-").map(Number).filter(Boolean);
+      const page = Math.max(1, parseInt(pageStr) || 1);
+      await ctx.answerCbQuery("در حال جستجو...");
+      await showGenreRecommendations(ctx, shortType, genreIds, excludeId, page);
+    }
+
     // Trending content
     else if (data === "trending_movie_week") {
       await ctx.answerCbQuery();
@@ -925,7 +1008,7 @@ bot.on("callback_query", async (ctx) => {
       await showMainMenu(ctx);
     } else if (data === "help") {
       await ctx.answerCbQuery();
-      await ctx.reply(`🤖 <b>راهنمای کامل</b>\n\n🔍 جستجو با نوشتن نام\n🔥 ترندها از منو\n🎟 فیلم‌های در حال اکران و به‌زودی\n👥 کلیک روی اسم بازیگر برای دیدن آثارش\n🎥 انتخاب کیفیت تریلر\n📥 دانلود با @downloaditbot\n☁️ آپلود خودکار فایل‌ها`, { parse_mode: "HTML" });
+      await ctx.reply(`🤖 <b>راهنمای کامل</b>\n\n🔍 جستجو با نوشتن نام\n🔥 ترندها از منو\n🎟 فیلم‌های در حال اکران و به‌زودی\n👥 کلیک روی اسم بازیگر برای دیدن آثارش\n🎯 دکمه هم‌ژانرها زیر پوستر برای پیشنهاد فیلم مشابه\n🎥 انتخاب کیفیت تریلر\n📥 دانلود با @downloaditbot\n☁️ آپلود خودکار فایل‌ها`, { parse_mode: "HTML" });
     } else if (data === "download_help") {
       await ctx.answerCbQuery();
       await ctx.reply("📥 <b>راهنمای دانلود تریلر:</b>\n\nلینک تریلر را کپی کن و برای @downloaditbot بفرست تا کیفیت‌های موجود را نشان بدهد.", { parse_mode: "HTML" });
