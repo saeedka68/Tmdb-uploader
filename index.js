@@ -72,6 +72,39 @@ const LINGVA_INSTANCES = [
 function buildTranslationMethods(targetLang) {
   const methods = [];
 
+  // 0) Gemini API (only if GEMINI_API_KEY is set) - best quality for Persian
+  if (process.env.GEMINI_API_KEY) {
+    const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+    methods.push({
+      name: `gemini(${model})`,
+      run: async (text) => {
+        const generationConfig = { temperature: 0.2 };
+        if (model.includes("2.5")) generationConfig.thinkingConfig = { thinkingBudget: 0 };
+
+        const res = await axios.post(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+          {
+            contents: [{
+              parts: [{
+                text: `Translate the following movie/TV synopsis from English to fluent, natural Persian (Farsi). Output ONLY the Persian translation, with no explanations, notes, or quotation marks.\n\n${text}`
+              }]
+            }],
+            generationConfig
+          },
+          {
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": process.env.GEMINI_API_KEY
+            },
+            timeout: 20000
+          }
+        );
+        const parts = res.data?.candidates?.[0]?.content?.parts || [];
+        return parts.map(p => p.text || "").join("").trim();
+      }
+    });
+  }
+
   // 1) Google gtx (unofficial, no key)
   methods.push({
     name: "google-gtx",
