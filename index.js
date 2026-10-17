@@ -74,12 +74,11 @@ function buildTranslationMethods(targetLang) {
 
   // 0) Gemini API (only if GEMINI_API_KEY is set) - best quality for Persian
   if (process.env.GEMINI_API_KEY) {
-    const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+    const model = process.env.GEMINI_MODEL || "gemini-flash-latest";
     methods.push({
       name: `gemini(${model})`,
       run: async (text) => {
         const generationConfig = { temperature: 0.2 };
-        if (model.includes("2.5")) generationConfig.thinkingConfig = { thinkingBudget: 0 };
 
         const res = await axios.post(
           `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
