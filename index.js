@@ -46,6 +46,7 @@ const truncateText = (text, maxLength = 700) =>
 // ---------- Translation (multiple free services with fallback) ----------
 
 const TRANSLATE_TIMEOUT = 8000;
+const LLM_TIMEOUT = 15000;
 
 // Microsoft Edge Translator (no API key) - token is cached
 let edgeToken = null;
@@ -72,37 +73,58 @@ const LINGVA_INSTANCES = [
 function buildTranslationMethods(targetLang) {
   const methods = [];
 
-  // 0) Gemini API (only if GEMINI_API_KEY is set) - best quality for Persian
-  if (process.env.GEMINI_API_KEY) {
-    const model = process.env.GEMINI_MODEL || "gemini-flash-latest";
-    methods.push({
-      name: `gemini(${model})`,
-      run: async (text) => {
-        const generationConfig = { temperature: 0.2 };
+  // 0) LLM-based translators with free API keys (OpenAI-compatible chat API).
+  //    Each one is skipped automatically if its key is not set.
+  const llmProviders = [
+    {
+      name: "groq",
+      key: process.env.GROQ_API_KEY,
+      url: "https://api.groq.com/openai/v1/chat/completions",
+      model: process.env.GROQ_MODEL || "llama-3.3-70b-versatile"
+    },
+    {
+      name: "cerebras",
+      key: process.env.CEREBRAS_API_KEY,
+      url: "https://api.cerebras.ai/v1/chat/completions",
+      model: process.env.CEREBRAS_MODEL || "gpt-oss-120b"
+    },
+    {
+      name: "mistral",
+      key: process.env.MISTRAL_API_KEY,
+      url: "https://api.mistral.ai/v1/chat/completions",
+      model: process.env.MISTRAL_MODEL || "mistral-small-latest"
+    }
+  ];
 
+  llmProviders.filter(p => p.key).forEach((p) => {
+    methods.push({
+      name: `${p.name}(${p.model})`,
+      run: async (text) => {
         const res = await axios.post(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+          p.url,
           {
-            contents: [{
-              parts: [{
-                text: `Translate the following movie/TV synopsis from English to fluent, natural Persian (Farsi). Output ONLY the Persian translation, with no explanations, notes, or quotation marks.\n\n${text}`
-              }]
-            }],
-            generationConfig
+            model: p.model,
+            temperature: 0.2,
+            messages: [
+              {
+                role: "system",
+                content: "You are a professional English-to-Persian (Farsi) translator for movie and TV synopses. Translate the user's text into fluent, natural Persian. Output ONLY the Persian translation, with no explanations, notes, or quotation marks."
+              },
+              { role: "user", content: text }
+            ]
           },
           {
             headers: {
-              "Content-Type": "application/json",
-              "x-goog-api-key": process.env.GEMINI_API_KEY
+              Authorization: `Bearer ${p.key}`,
+              "Content-Type": "application/json"
             },
-            timeout: 20000
+            timeout: LLM_TIMEOUT
           }
         );
-        const parts = res.data?.candidates?.[0]?.content?.parts || [];
-        return parts.map(p => p.text || "").join("").trim();
+        return res.data?.choices?.[0]?.message?.content?.trim();
       }
     });
-  }
+  });
 
   // 1) Google gtx (unofficial, no key)
   methods.push({
