@@ -15,6 +15,9 @@ const TMDB_BASE = "https://api.themoviedb.org/3";
 // OMDb (IMDb / Rotten Tomatoes / Metacritic ratings) - optional
 const OMDB_API_KEY = process.env.OMDB_API_KEY;
 
+// Trakt (community ratings) - optional
+const TRAKT_CLIENT_ID = process.env.TRAKT_CLIENT_ID;
+
 // SubDL (Persian subtitles)
 const SUBDL_API_KEY = process.env.SUBDL_API_KEY;
 const SUBDL_API_BASE = "https://api.subdl.com/api/v1";
@@ -270,13 +273,91 @@ async function getOmdbRatings(imdbId) {
     const rt = d.Ratings?.find(r => r.Source === "Rotten Tomatoes")?.Value || null;
     const imdb = d.imdbRating && d.imdbRating !== "N/A" ? d.imdbRating : null;
     const meta = d.Metascore && d.Metascore !== "N/A" ? d.Metascore : null;
+    const imdbVotes = d.imdbVotes && d.imdbVotes !== "N/A"
+      ? parseInt(d.imdbVotes.replace(/,/g, ""), 10) || null
+      : null;
 
     if (!imdb && !rt && !meta) return null;
-    return { imdb, rt, meta };
+    return { imdb, rt, meta, imdbVotes };
   } catch (err) {
     console.error("OMDb error:", err.response?.status || err.message);
     return null;
   }
+}
+
+// ---------- Trakt ratings (community) ----------
+// Trakt accepts an IMDb id directly in the ratings endpoint.
+async function getTraktRating(imdbId, isMovie) {
+  if (!TRAKT_CLIENT_ID || !imdbId) return null;
+  try {
+    const res = await axios.get(
+      `https://api.trakt.tv/${isMovie ? "movies" : "shows"}/${imdbId}/ratings`,
+      {
+        headers: {
+          "Content-Type": "application/json",
+          "trakt-api-version": "2",
+          "trakt-api-key": TRAKT_CLIENT_ID
+        },
+        timeout: 8000
+      }
+    );
+    const { rating, votes } = res.data || {};
+    if (!rating || !votes) return null;
+    return { rating: Number(rating).toFixed(1), votes };
+  } catch (err) {
+    console.error("Trakt error:", err.response?.status || err.message);
+    return null;
+  }
+}
+
+// ---------- Bot verdict (average of all available ratings, scale 0-100) ----------
+function computeVerdict(omdb, trakt) {
+  const scores = [];
+
+  if (omdb?.imdb) scores.push(parseFloat(omdb.imdb) * 10);
+  if (omdb?.meta) scores.push(parseFloat(omdb.meta));
+  if (omdb?.rt) scores.push(parseFloat(omdb.rt)); // "87%" -> 87
+  if (trakt?.rating) scores.push(parseFloat(trakt.rating) * 10);
+
+  const valid = scores.filter(n => Number.isFinite(n));
+  if (!valid.length) return null;
+
+  const avg = valid.reduce((a, b) => a + b, 0) / valid.length;
+
+  let label;
+  if (avg >= 75) label = "🔥 حتماً ببین";
+  else if (avg >= 65) label = "👍 ارزش دیدن داره";
+  else if (avg >= 55) label = "😐 متوسط، اگه ژانرش رو دوست داری";
+  else label = "👎 پیشنهاد نمی‌شه";
+
+  const lowConfidence = valid.length < 2 || (omdb?.imdbVotes && omdb.imdbVotes < 1000);
+
+  return { avg: Math.round(avg), label, lowConfidence };
+}
+
+// ---------- Audience reviews (TMDB user reviews) ----------
+async function buildReviewsMessage(details) {
+  const reviews = (details.reviews?.results || [])
+    .filter(r => r.content?.trim())
+    .sort((a, b) => (b.author_details?.rating || 0) - (a.author_details?.rating || 0))
+    .slice(0, 3);
+
+  if (!reviews.length) return null;
+
+  const items = await Promise.all(reviews.map(async (r) => {
+    const clean = r.content.replace(/\s+/g, " ").replace(/[*_#>`]/g, "").trim();
+    const short = truncateText(clean, 200);
+    let fa = short;
+    try {
+      fa = await translateText(short);
+    } catch (err) {
+      console.error("Review translation error:", err.message);
+    }
+    const rate = r.author_details?.rating ? ` (⭐ ${r.author_details.rating}/10)` : "";
+    return `«${escapeHTML(fa)}»\n— ${escapeHTML(r.author || "ناشناس")}${rate}`;
+  }));
+
+  return `💬 <b>نظر مخاطبان:</b>\n\n${items.map((t, i) => `${i + 1}. ${t}`).join("\n\n")}`;
 }
 
 // Trailer search functions (simplified)
@@ -384,20 +465,30 @@ async function showContentDetails(ctx, details, isMovie = true) {
     `⏱ زمان: ${details.runtime || "ناموجود"} دقیقه` :
     `📅 وضعیت: ${details.status || "نامشخص"}\n📡 شبکه: ${details.networks?.[0]?.name || "نامشخص"}\n🎬 فصل‌ها: ${details.number_of_seasons || "نامشخص"}`;
 
-  // External ratings (IMDb / Rotten Tomatoes / Metacritic)
+  // External ratings (IMDb / Rotten Tomatoes / Metacritic / Trakt)
   const imdbId = details.external_ids?.imdb_id;
-  const omdb = await getOmdbRatings(imdbId);
-  let externalRatings = "";
-  if (omdb) {
-    const parts = [];
-    if (omdb.imdb) parts.push(`⭐ IMDb: ${omdb.imdb}`);
-    if (omdb.rt) parts.push(`🍅 RT: ${omdb.rt}`);
-    if (omdb.meta) parts.push(`Ⓜ️ Metacritic: ${omdb.meta}`);
-    externalRatings = `\n${parts.join("  |  ")}`;
+  const [omdb, trakt] = await Promise.all([
+    getOmdbRatings(imdbId),
+    getTraktRating(imdbId, isMovie)
+  ]);
+
+  const ratingParts = [];
+  if (omdb?.imdb) ratingParts.push(`⭐ IMDb: ${omdb.imdb}`);
+  if (omdb?.rt) ratingParts.push(`🍅 RT: ${omdb.rt}`);
+  if (omdb?.meta) ratingParts.push(`Ⓜ️ Metacritic: ${omdb.meta}`);
+  if (trakt?.rating) ratingParts.push(`🎞 Trakt: ${trakt.rating}`);
+  const externalRatings = ratingParts.length ? `\n${ratingParts.join("  |  ")}` : "";
+
+  // Bot verdict
+  const verdict = computeVerdict(omdb, trakt);
+  let verdictText = "";
+  if (verdict) {
+    verdictText = `\n🤖 <b>ارزیابی ربات:</b> ${verdict.label} (${verdict.avg}/100)`;
+    if (verdict.lowConfidence) verdictText += "\n⚠️ اعتبار این ارزیابی کمه (امتیاز یا رأی کافی نیست)";
   }
 
   const caption = `${type} <b>${escapeHTML(title)}</b> (${year})
-⭐ امتیاز TMDB: ${rating}/10${externalRatings}
+⭐ امتیاز TMDB: ${rating}/10${externalRatings}${verdictText}
 ${runtime}
 🏷 ژانر: ${escapeHTML(genres)}`;
 
@@ -443,6 +534,14 @@ ${runtime}
       console.error("Translation error:", err);
       await ctx.reply("⚠️ ترجمه در حال حاضر در دسترس نیست.");
     }
+  }
+
+  // Audience reviews (TMDB user reviews, translated)
+  try {
+    const reviewsMessage = await buildReviewsMessage(details);
+    if (reviewsMessage) await ctx.reply(reviewsMessage, { parse_mode: "HTML" });
+  } catch (err) {
+    console.error("Reviews error:", err.message);
   }
 
   // Similar content
@@ -780,7 +879,7 @@ const downloadWithProgress = (ctx, url, dest, msgId) => new Promise((resolve, re
 bot.command(['start', 'menu'], showMainMenu);
 
 bot.command('help', async (ctx) => {
-  const helpMessage = `🤖 <b>راهنمای ربات</b>\n\n🔍 <b>جستجو:</b>\n• نام فیلم/سریال بنویس\n• /movie نام (فقط فیلم)\n• /tv نام (فقط سریال)\n\n🔥 <b>ترندها:</b>\n• /menu برای منوی اصلی\n• ترندهای هفتگی و روزانه\n• محبوب‌ترین و برترین محتوا\n\n🎟 <b>سینما:</b>\n• در حال اکران و به‌زودی\n\n👥 <b>بازیگران:</b>\n• روی اسم بازیگر یا کارگردان بزن تا آثارش را ببینی\n\n🎯 <b>هم‌ژانر:</b>\n• دکمه «هم‌ژانرها» زیر پوستر هر فیلم یا سریال\n\n🎥 <b>تریلر:</b>\n• انتخاب پلتفرم و کیفیت\n• دانلود با @downloaditbot\n\n☁️ <b>آپلود:</b>\n• هر فایلی بفرست\n• خودکار به گوگل درایو`;
+  const helpMessage = `🤖 <b>راهنمای ربات</b>\n\n🔍 <b>جستجو:</b>\n• نام فیلم/سریال بنویس\n• /movie نام (فقط فیلم)\n• /tv نام (فقط سریال)\n\n🔥 <b>ترندها:</b>\n• /menu برای منوی اصلی\n• ترندهای هفتگی و روزانه\n• محبوب‌ترین و برترین محتوا\n\n🎟 <b>سینما:</b>\n• در حال اکران و به‌زودی\n\n👥 <b>بازیگران:</b>\n• روی اسم بازیگر یا کارگردان بزن تا آثارش را ببینی\n\n🎯 <b>هم‌ژانر:</b>\n• دکمه «هم‌ژانرها» زیر پوستر هر فیلم یا سریال\n\n🤖 <b>ارزیابی ربات:</b>\n• میانگین امتیازهای IMDb، Metacritic، RT و Trakt\n\n🎥 <b>تریلر:</b>\n• انتخاب پلتفرم و کیفیت\n• دانلود با @downloaditbot\n\n☁️ <b>آپلود:</b>\n• هر فایلی بفرست\n• خودکار به گوگل درایو`;
   
   await ctx.reply(helpMessage, { parse_mode: "HTML" });
 });
@@ -1011,7 +1110,7 @@ bot.on("callback_query", async (ctx) => {
       await showMainMenu(ctx);
     } else if (data === "help") {
       await ctx.answerCbQuery();
-      await ctx.reply(`🤖 <b>راهنمای کامل</b>\n\n🔍 جستجو با نوشتن نام\n🔥 ترندها از منو\n🎟 فیلم‌های در حال اکران و به‌زودی\n👥 کلیک روی اسم بازیگر برای دیدن آثارش\n🎯 دکمه هم‌ژانرها زیر پوستر برای پیشنهاد فیلم مشابه\n🎥 انتخاب کیفیت تریلر\n📥 دانلود با @downloaditbot\n☁️ آپلود خودکار فایل‌ها`, { parse_mode: "HTML" });
+      await ctx.reply(`🤖 <b>راهنمای کامل</b>\n\n🔍 جستجو با نوشتن نام\n🔥 ترندها از منو\n🎟 فیلم‌های در حال اکران و به‌زودی\n👥 کلیک روی اسم بازیگر برای دیدن آثارش\n🎯 دکمه هم‌ژانرها زیر پوستر برای پیشنهاد فیلم مشابه\n🤖 ارزیابی ربات بر اساس میانگین امتیازها\n🎥 انتخاب کیفیت تریلر\n📥 دانلود با @downloaditbot\n☁️ آپلود خودکار فایل‌ها`, { parse_mode: "HTML" });
     } else if (data === "download_help") {
       await ctx.answerCbQuery();
       await ctx.reply("📥 <b>راهنمای دانلود تریلر:</b>\n\nلینک تریلر را کپی کن و برای @downloaditbot بفرست تا کیفیت‌های موجود را نشان بدهد.", { parse_mode: "HTML" });
