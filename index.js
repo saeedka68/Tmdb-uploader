@@ -277,8 +277,11 @@ async function getOmdbRatings(imdbId) {
       ? parseInt(d.imdbVotes.replace(/,/g, ""), 10) || null
       : null;
 
-    if (!imdb && !rt && !meta) return null;
-    return { imdb, rt, meta, imdbVotes };
+    const awards = d.Awards && d.Awards !== "N/A" ? d.Awards : null;
+    const rated = d.Rated && !["N/A", "Not Rated", "Unrated"].includes(d.Rated) ? d.Rated : null;
+
+    if (!imdb && !rt && !meta && !awards && !rated) return null;
+    return { imdb, rt, meta, imdbVotes, awards, rated };
   } catch (err) {
     console.error("OMDb error:", err.response?.status || err.message);
     return null;
@@ -426,6 +429,34 @@ async function downloadSubtitleFile(relativeUrl) {
 
 // ---------- Display functions ----------
 
+// Country names in Persian (production countries; for TV falls back to origin_country)
+function getCountriesFa(details) {
+  let codes = (details.production_countries || []).map(c => c.iso_3166_1).filter(Boolean);
+  if (!codes.length) codes = details.origin_country || [];
+  if (!codes.length) return "";
+
+  let names;
+  try {
+    const dn = new Intl.DisplayNames(["fa"], { type: "region" });
+    names = codes.slice(0, 4).map(c => dn.of(c) || c);
+  } catch (err) {
+    names = codes.slice(0, 4);
+  }
+  return names.join("، ");
+}
+
+// Next episode line for TV series (empty if none is scheduled)
+function getNextEpisodeLine(details) {
+  const ep = details.next_episode_to_air;
+  if (!ep?.air_date) return "";
+  const code = `S${String(ep.season_number).padStart(2, "0")}E${String(ep.episode_number).padStart(2, "0")}`;
+  let when = ep.air_date;
+  try {
+    when = new Date(ep.air_date).toLocaleDateString("fa-IR", { day: "numeric", month: "long", timeZone: "UTC" });
+  } catch (err) { /* keep ISO date */ }
+  return `\n📅 قسمت بعدی: ${code} — ${escapeHTML(when)}`;
+}
+
 // Build the cast/crew buttons (director or creator + top 5 actors)
 function buildPeopleButtons(details, isMovie) {
   const people = [];
@@ -487,10 +518,25 @@ async function showContentDetails(ctx, details, isMovie = true) {
     if (verdict.lowConfidence) verdictText += "\n⚠️ اعتبار این ارزیابی کمه (امتیاز یا رأی کافی نیست)";
   }
 
-  const caption = `${type} <b>${escapeHTML(title)}</b> (${year})
+  // Extra info lines: country, age rating, awards, next episode
+  const countries = getCountriesFa(details);
+  const countryLine = countries ? `\n🌍 کشور: ${escapeHTML(countries)}` : "";
+  const ratedLine = omdb?.rated ? `\n🔞 رده‌بندی سنی: ${escapeHTML(omdb.rated)}` : "";
+  const awardsLine = omdb?.awards ? `\n🏆 جوایز: ${escapeHTML(truncateText(omdb.awards, 120))}` : "";
+  const nextEpLine = !isMovie ? getNextEpisodeLine(details) : "";
+
+  let caption = `${type} <b>${escapeHTML(title)}</b> (${year})
 ⭐ امتیاز TMDB: ${rating}/10${externalRatings}${verdictText}
 ${runtime}
-🏷 ژانر: ${escapeHTML(genres)}`;
+🏷 ژانر: ${escapeHTML(genres)}${countryLine}${ratedLine}${nextEpLine}${awardsLine}`;
+
+  // Telegram photo captions are limited to 1024 characters: drop optional lines if too long
+  if (caption.length > 1024) {
+    caption = caption.replace(awardsLine, "");
+  }
+  if (caption.length > 1024) {
+    caption = caption.replace(verdictText, "");
+  }
 
   // "Same genre" button under the poster (up to the first 3 genres)
   const genreIds = (details.genres || []).slice(0, 3).map(g => g.id).filter(Boolean);
@@ -970,7 +1016,7 @@ bot.on("message", async (ctx) => {
       let fileId, fileName;
       if (ctx.message.document) {
         fileId = ctx.message.document.file_id;
-        fileName = ctx.message.document.filename || `document_${Date.now()}`;
+        fileName = ctx.message.document.file_name || `document_${Date.now()}`;
       } else if (ctx.message.photo) {
         const photo = ctx.message.photo.at(-1);
         fileId = photo.file_id;
