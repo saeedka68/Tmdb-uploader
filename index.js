@@ -1,9 +1,7 @@
 require("dotenv").config();
 const { Telegraf, Markup, session } = require("telegraf");
-const { google } = require("googleapis");
-const fs = require("fs");
+const http = require("http");
 const axios = require("axios");
-const path = require("path");
 const gTranslate = require("@iamtraction/google-translate");
 const AdmZip = require("adm-zip");
 
@@ -22,17 +20,6 @@ const TRAKT_CLIENT_ID = process.env.TRAKT_CLIENT_ID;
 const SUBDL_API_KEY = process.env.SUBDL_API_KEY;
 const SUBDL_API_BASE = "https://api.subdl.com/api/v1";
 const SUBDL_DOWNLOAD_BASE = "https://dl.subdl.com";
-
-// Google Drive setup
-const credentials = JSON.parse(process.env.GOOGLE_CREDENTIALS);
-const token = JSON.parse(process.env.GOOGLE_TOKEN);
-const auth = new google.auth.OAuth2(
-  credentials.installed.client_id,
-  credentials.installed.client_secret,
-  credentials.installed.redirect_uris[0]
-);
-auth.setCredentials(token);
-const drive = google.drive({ version: "v3", auth });
 
 // Access control middleware
 bot.use((ctx, next) => ctx.from.id === MY_TELEGRAM_ID ? next() : ctx.reply("❌ دسترسی غیرمجاز"));
@@ -836,7 +823,7 @@ async function showTrendingContent(ctx, type, timeWindow) {
 
 // Main menu
 async function showMainMenu(ctx) {
-  const menuMessage = `🎭 <b>منوی اصلی ربات فیلم و سریال</b>\n\n🔍 برای جستجو نام فیلم/سریال را بنویس
+  const menuMessage = `🎭 <b>imdb | منوی اصلی</b>\n\n🔍 برای جستجو نام فیلم/سریال را بنویس
 یا از دکمه‌های زیر استفاده کن:`;
 
   const menuButtons = [
@@ -896,36 +883,11 @@ const showSelectionList = async (ctx, items, type, opts = {}) => {
   });
 };
 
-// File upload functions
-const downloadWithProgress = (ctx, url, dest, msgId) => new Promise((resolve, reject) => {
-  axios({ url, method: "GET", responseType: "stream", timeout: 300000 })
-    .then(res => {
-      const total = res.headers["content-length"];
-      let downloaded = 0, lastPercent = 0;
-      const writer = fs.createWriteStream(dest);
-      
-      res.data.on("data", chunk => {
-        downloaded += chunk.length;
-        if (total) {
-          const percent = Math.floor((downloaded / total) * 100);
-          if (percent !== lastPercent && percent % 10 === 0) {
-            lastPercent = percent;
-            ctx.telegram.editMessageText(ctx.chat.id, msgId, null, `⬇️ دانلود: ${percent}%`).catch(() => {});
-          }
-        }
-      });
-      
-      res.data.pipe(writer);
-      writer.on("finish", resolve);
-      writer.on("error", reject);
-    }).catch(reject);
-});
-
 // Message handlers
 bot.command(['start', 'menu'], showMainMenu);
 
 bot.command('help', async (ctx) => {
-  const helpMessage = `🤖 <b>راهنمای ربات</b>\n\n🔍 <b>جستجو:</b>\n• نام فیلم/سریال بنویس\n• /movie نام (فقط فیلم)\n• /tv نام (فقط سریال)\n\n🔥 <b>ترندها:</b>\n• /menu برای منوی اصلی\n• ترندهای هفتگی و روزانه\n• محبوب‌ترین و برترین محتوا\n\n🎟 <b>سینما:</b>\n• در حال اکران و به‌زودی\n\n👥 <b>بازیگران:</b>\n• روی اسم بازیگر یا کارگردان بزن تا آثارش را ببینی\n\n🎯 <b>هم‌ژانر:</b>\n• دکمه «هم‌ژانرها» زیر پوستر هر فیلم یا سریال\n\n🤖 <b>ارزیابی ربات:</b>\n• میانگین امتیازهای IMDb، Metacritic، RT و Trakt\n\n🎥 <b>تریلر:</b>\n• انتخاب پلتفرم و کیفیت\n• دانلود با @downloaditbot\n\n☁️ <b>آپلود:</b>\n• هر فایلی بفرست\n• خودکار به گوگل درایو`;
+  const helpMessage = `🤖 <b>راهنمای imdb</b>\n\n🔍 <b>جستجو:</b>\n• نام فیلم/سریال بنویس\n• /movie نام (فقط فیلم)\n• /tv نام (فقط سریال)\n\n🔥 <b>ترندها:</b>\n• /menu برای منوی اصلی\n• ترندهای هفتگی و روزانه\n• محبوب‌ترین و برترین محتوا\n\n🎟 <b>سینما:</b>\n• در حال اکران و به‌زودی\n\n👥 <b>بازیگران:</b>\n• روی اسم بازیگر یا کارگردان بزن تا آثارش را ببینی\n\n🎯 <b>هم‌ژانر:</b>\n• دکمه «هم‌ژانرها» زیر پوستر هر فیلم یا سریال\n\n🤖 <b>ارزیابی ربات:</b>\n• میانگین امتیازهای IMDb، Metacritic، RT و Trakt\n\n🎥 <b>تریلر:</b>\n• انتخاب پلتفرم و کیفیت\n• دانلود با @downloaditbot`;
   
   await ctx.reply(helpMessage, { parse_mode: "HTML" });
 });
@@ -1012,49 +974,7 @@ bot.on("message", async (ctx) => {
         reply_markup: Markup.inlineKeyboard(buttons).reply_markup
       });
     } else {
-      // File upload
-      let fileId, fileName;
-      if (ctx.message.document) {
-        fileId = ctx.message.document.file_id;
-        fileName = ctx.message.document.file_name || `document_${Date.now()}`;
-      } else if (ctx.message.photo) {
-        const photo = ctx.message.photo.at(-1);
-        fileId = photo.file_id;
-        fileName = `photo_${Date.now()}.jpg`;
-      } else if (ctx.message.video) {
-        fileId = ctx.message.video.file_id;
-        fileName = ctx.message.video.file_name || `video_${Date.now()}.mp4`;
-      } else return;
-
-      const progressMsg = await ctx.reply("⬇️ در حال دانلود...");
-      
-      try {
-        const fileLink = await ctx.telegram.getFileLink(fileId);
-        const sanitizedName = fileName.replace(/[<>:"/\\|?*]/g, '_');
-        const tempPath = path.join(__dirname, sanitizedName);
-        
-        await downloadWithProgress(ctx, fileLink.href, tempPath, progressMsg.message_id);
-        
-        await ctx.telegram.editMessageText(ctx.chat.id, progressMsg.message_id, null, "☁️ آپلود به گوگل درایو...");
-        
-        const uploadRes = await drive.files.create({
-          requestBody: { name: sanitizedName },
-          media: { body: fs.createReadStream(tempPath) }
-        });
-        
-        await drive.permissions.create({
-          fileId: uploadRes.data.id,
-          requestBody: { role: "reader", type: "anyone" }
-        });
-        
-        const fileUrl = `https://drive.google.com/file/d/${uploadRes.data.id}/view`;
-        await ctx.telegram.editMessageText(ctx.chat.id, progressMsg.message_id, null, `✅ آپلود کامل!\n🔗 ${fileUrl}`);
-        
-        if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
-      } catch (err) {
-        console.error("File upload error:", err);
-        await ctx.telegram.editMessageText(ctx.chat.id, progressMsg.message_id, null, "❌ خطا در آپلود");
-      }
+      await ctx.reply("لطفاً نام فیلم یا سریال را بنویس یا /menu بزن");
     }
   } catch (err) {
     console.error("Message error:", err);
@@ -1156,7 +1076,7 @@ bot.on("callback_query", async (ctx) => {
       await showMainMenu(ctx);
     } else if (data === "help") {
       await ctx.answerCbQuery();
-      await ctx.reply(`🤖 <b>راهنمای کامل</b>\n\n🔍 جستجو با نوشتن نام\n🔥 ترندها از منو\n🎟 فیلم‌های در حال اکران و به‌زودی\n👥 کلیک روی اسم بازیگر برای دیدن آثارش\n🎯 دکمه هم‌ژانرها زیر پوستر برای پیشنهاد فیلم مشابه\n🤖 ارزیابی ربات بر اساس میانگین امتیازها\n🎥 انتخاب کیفیت تریلر\n📥 دانلود با @downloaditbot\n☁️ آپلود خودکار فایل‌ها`, { parse_mode: "HTML" });
+      await ctx.reply(`🤖 <b>راهنمای کامل imdb</b>\n\n🔍 جستجو با نوشتن نام\n🔥 ترندها از منو\n🎟 فیلم‌های در حال اکران و به‌زودی\n👥 کلیک روی اسم بازیگر برای دیدن آثارش\n🎯 دکمه هم‌ژانرها زیر پوستر برای پیشنهاد فیلم مشابه\n🤖 ارزیابی ربات بر اساس میانگین امتیازها\n🎥 انتخاب کیفیت تریلر\n📥 دانلود با @downloaditbot`, { parse_mode: "HTML" });
     } else if (data === "download_help") {
       await ctx.answerCbQuery();
       await ctx.reply("📥 <b>راهنمای دانلود تریلر:</b>\n\nلینک تریلر را کپی کن و برای @downloaditbot بفرست تا کیفیت‌های موجود را نشان بدهد.", { parse_mode: "HTML" });
@@ -1219,16 +1139,20 @@ bot.on("callback_query", async (ctx) => {
 // Error handling & launch
 bot.catch((err) => console.error("Bot error:", err));
 
-const port = process.env.PORT || 3000;
-if (process.env.NODE_ENV === "production") {
-  bot.launch({ webhook: { domain: process.env.RENDER_EXTERNAL_URL, port } });
-  console.log(`🤖 Bot started with webhook on ${process.env.RENDER_EXTERNAL_URL}`);
-} else {
-  bot.launch();
-  console.log("🤖 Bot started in polling mode");
-}
+// Health check server (hosting platforms expect an open port)
+const port = process.env.PORT || process.env.SERVER_PORT || 3000;
+http.createServer((req, res) => {
+  res.writeHead(200, { "Content-Type": "text/plain" });
+  res.end("OK");
+}).listen(port, "0.0.0.0", () => console.log(`Health server on port ${port}`));
+
+// Long polling: no public domain or webhook needed
+bot.launch().catch((err) => {
+  console.error("Bot launch failed:", err.message);
+  process.exit(1);
+});
 
 process.once("SIGINT", () => bot.stop("SIGINT"));
 process.once("SIGTERM", () => bot.stop("SIGTERM"));
 
-console.log("🚀 Optimized Movie Bot with Trends is running...");
+console.log("🚀 imdb bot is running...");
